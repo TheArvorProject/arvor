@@ -52,7 +52,6 @@ FILES = [
     "/usr/bin/nflxs",
     "/usr/bin/nsmd_start",
     "/etc/motd",
-    "/usr/bin/arvor_sys_info",
     "/etc/weld/trusted_keys/nextferret-keyring.pub"
 ]
 
@@ -222,89 +221,9 @@ def load_logo(size=100):
         return QPixmap()
 
 
-_LANGS = ("en", "pt", "es", "fr", "de", "gl")
-_EXTRA_RAW = {
-    "ui_step_of": ("Step {n} of {total}", "Etapa {n} de {total}", "Paso {n} de {total}", "Étape {n} sur {total}", "Schritt {n} von {total}", "Paso {n} de {total}"),
-    "ui_cancel": ("Cancel", "Cancelar", "Cancelar", "Annuler", "Abbrechen", "Cancelar"),
-    "ui_quit_title": ("Quit installer?", "Sair do instalador?", "¿Salir del instalador?", "Quitter l'installateur ?", "Installer beenden?", "Saír do instalador?"),
-    "ui_quit_msg": ("Nothing has been changed on your disks yet. Do you really want to quit?",
-                    "Nada foi alterado nos seus discos ainda. Deseja realmente sair?",
-                    "Aún no se ha modificado nada en sus discos. ¿Realmente desea salir?",
-                    "Rien n'a encore été modifié sur vos disques. Voulez-vous vraiment quitter ?",
-                    "Auf Ihren Datenträgern wurde noch nichts geändert. Wirklich beenden?",
-                    "Aínda non se modificou nada nos seus discos. Realmente quere saír?"),
-    "ui_retry": ("Try again", "Tentar novamente", "Reintentar", "Réessayer", "Erneut versuchen", "Tentar de novo"),
-    "ui_elapsed": ("Elapsed", "Decorrido", "Transcurrido", "Écoulé", "Verstrichen", "Transcorrido"),
-    "ui_install_wait": ("This may take several minutes. Keep your computer plugged in and do not turn it off.",
-                        "Isso pode levar vários minutos. Mantenha o computador na tomada e não o desligue.",
-                        "Esto puede tardar varios minutos. Mantenga el equipo enchufado y no lo apague.",
-                        "Cela peut prendre plusieurs minutes. Gardez l'ordinateur branché et ne l'éteignez pas.",
-                        "Das kann mehrere Minuten dauern. Lassen Sie den Computer angeschlossen und schalten Sie ihn nicht aus.",
-                        "Isto pode levar varios minutos. Manteña o ordenador enchufado e non o apague."),
-    "ui_phase_disk": ("Preparing disk", "Preparando o disco", "Preparando el disco", "Préparation du disque", "Datenträger vorbereiten", "Preparando o disco"),
-    "ui_phase_format": ("Creating volumes", "Criando volumes", "Creando volúmenes", "Création des volumes", "Volumes erstellen", "Creando volumes"),
-    "ui_phase_base": ("Installing base system", "Instalando o sistema base", "Instalando el sistema base", "Installation du système de base", "Basissystem installieren", "Instalando o sistema base"),
-    "ui_phase_config": ("Configuring system and packages", "Configurando sistema e pacotes", "Configurando sistema y paquetes", "Configuration du système et des paquets", "System und Pakete konfigurieren", "Configurando sistema e paquetes"),
-    "ui_phase_finish": ("Finishing up", "Finalizando", "Finalizando", "Finalisation", "Abschließen", "Rematando"),
-    "ui_failed": ("Installation failed", "A instalação falhou", "La instalación falló", "L'installation a échoué", "Installation fehlgeschlagen", "A instalación fallou"),
-    "ui_failed_hint": ("Check the log below for details. You can go back to change your settings or try again.",
-                       "Veja o log abaixo para detalhes. Você pode voltar para alterar as configurações ou tentar novamente.",
-                       "Consulte el registro de abajo para más detalles. Puede volver para cambiar la configuración o reintentar.",
-                       "Consultez le journal ci-dessous. Vous pouvez revenir modifier vos réglages ou réessayer.",
-                       "Details stehen im Protokoll unten. Sie können zurückgehen und Einstellungen ändern oder es erneut versuchen.",
-                       "Consulte o rexistro de abaixo. Pode volver para cambiar a configuración ou tentar de novo."),
-    "ui_installer": ("Installer", "Instalador", "Instalador", "Installateur", "Installer", "Instalador"),
-    "ui_starting": ("Starting installer…", "Iniciando o instalador…", "Iniciando el instalador…", "Démarrage de l'installateur…", "Installer wird gestartet…", "Iniciando o instalador…"),
-    "ui_checking_net": ("Checking network connection…", "Verificando a conexão de rede…", "Comprobando la conexión de red…", "Vérification de la connexion réseau…", "Netzwerkverbindung wird geprüft…", "Comprobando a conexión de rede…"),
-    "ui_detecting": ("Detecting hardware and disks…", "Detectando hardware e discos…", "Detectando hardware y discos…", "Détection du matériel et des disques…", "Hardware und Datenträger werden erkannt…", "Detectando hardware e discos…"),
-    "ui_finish_hint": ("Your system is ready. Remove the installation media and restart to start using Arvor Linux.",
-                       "Seu sistema está pronto. Remova a mídia de instalação e reinicie para começar a usar o Arvor Linux.",
-                       "Su sistema está listo. Retire el medio de instalación y reinicie para empezar a usar Arvor Linux.",
-                       "Votre système est prêt. Retirez le support d'installation et redémarrez pour utiliser Arvor Linux.",
-                       "Ihr System ist bereit. Entfernen Sie das Installationsmedium und starten Sie neu, um Arvor Linux zu nutzen.",
-                       "O seu sistema está listo. Retire o medio de instalación e reinicie para comezar a usar Arvor Linux."),
-    "ui_sub_location": ("Choose your language region and time zone.", "Escolha a região de idioma e o fuso horário.", "Elija la región de idioma y la zona horaria.", "Choisissez la région linguistique et le fuseau horaire.", "Wählen Sie Sprachregion und Zeitzone.", "Escolla a rexión de idioma e o fuso horario."),
-    "ui_sub_keyboard": ("Pick your keyboard layout and test it below.", "Escolha o layout do teclado e teste abaixo.", "Elija la distribución del teclado y pruébela abajo.", "Choisissez la disposition du clavier et testez-la ci-dessous.", "Wählen Sie das Tastaturlayout und testen Sie es unten.", "Escolla a disposición do teclado e próbea embaixo."),
-    "ui_sub_desktop": ("Choose a desktop environment and the apps you want.", "Escolha o ambiente de desktop e os aplicativos desejados.", "Elija el entorno de escritorio y las aplicaciones que desee.", "Choisissez l'environnement de bureau et les applications souhaitées.", "Wählen Sie die Desktop-Umgebung und gewünschte Apps.", "Escolla o contorno de escritorio e as aplicacións que desexe."),
-    "ui_sub_partitions": ("Select the target disk. All data on it will be erased.", "Selecione o disco de destino. Todos os dados nele serão apagados.", "Seleccione el disco de destino. Se borrarán todos sus datos.", "Sélectionnez le disque cible. Toutes ses données seront effacées.", "Wählen Sie den Zieldatenträger. Alle Daten darauf werden gelöscht.", "Seleccione o disco de destino. Borraranse todos os seus datos."),
-    "ui_sub_users": ("Create your account and name this computer.", "Crie sua conta e dê um nome a este computador.", "Cree su cuenta y dé un nombre a este equipo.", "Créez votre compte et nommez cet ordinateur.", "Erstellen Sie Ihr Konto und benennen Sie diesen Computer.", "Cree a súa conta e dea un nome a este ordenador."),
-    "ui_sub_summary": ("Review your choices. Nothing is written to disk until you click Install.", "Revise suas escolhas. Nada é gravado no disco até você clicar em Instalar.", "Revise sus elecciones. No se escribe nada en el disco hasta que pulse Instalar.", "Vérifiez vos choix. Rien n'est écrit sur le disque avant de cliquer sur Installer.", "Prüfen Sie Ihre Auswahl. Erst beim Klick auf Installieren wird etwas geschrieben.", "Revise as súas escollas. Non se escribe nada no disco ata premer Instalar."),
-    "ui_sub_install": ("Sit back while Arvor Linux is being installed.", "Relaxe enquanto o Arvor Linux é instalado.", "Relájese mientras se instala Arvor Linux.", "Détendez-vous pendant l'installation d'Arvor Linux.", "Lehnen Sie sich zurück, während Arvor Linux installiert wird.", "Relaxe mentres se instala Arvor Linux."),
-    "ui_sum_hw": ("System & hardware", "Sistema e hardware", "Sistema y hardware", "Système et matériel", "System & Hardware", "Sistema e hardware"),
-    "ui_sum_cpu": ("Processor", "Processador", "Procesador", "Processeur", "Prozessor", "Procesador"),
-    "ui_sum_ram": ("Memory", "Memória", "Memoria", "Mémoire", "Arbeitsspeicher", "Memoria"),
-    "ui_sum_enc": ("Disk encryption", "Criptografia de disco", "Cifrado de disco", "Chiffrement du disque", "Datenträgerverschlüsselung", "Cifrado de disco"),
-    "ui_sum_on": ("Enabled", "Ativada", "Activado", "Activé", "Aktiviert", "Activado"),
-    "ui_sum_off": ("Disabled", "Desativada", "Desactivado", "Désactivé", "Deaktiviert", "Desactivado"),
-    "ui_sum_fs": ("Root filesystem", "Sistema de arquivos raiz", "Sistema de archivos raíz", "Système de fichiers racine", "Root-Dateisystem", "Sistema de ficheiros raíz"),
-    "ui_sum_swap": ("Memory & swap", "Memória e swap", "Memoria y swap", "Mémoire et swap", "Speicher & Swap", "Memoria e swap"),
-    "ui_sum_disk": ("Target disk", "Disco de destino", "Disco de destino", "Disque cible", "Zieldatenträger", "Disco de destino"),
-    "ui_sum_user": ("User", "Usuário", "Usuario", "Utilisateur", "Benutzer", "Usuario"),
-    "ui_sum_host": ("Computer name", "Nome do computador", "Nombre del equipo", "Nom de l'ordinateur", "Computername", "Nome do ordenador"),
-    "ui_sum_apps": ("Extra software", "Software extra", "Software adicional", "Logiciels supplémentaires", "Zusätzliche Software", "Software adicional"),
-    "ui_part_esp": ("EFI System Partition", "Partição EFI (boot UEFI)", "Partición EFI (arranque UEFI)", "Partition système EFI", "EFI-Systempartition", "Partición EFI (arranque UEFI)"),
-    "ui_part_boot": ("Boot partition", "Partição de boot", "Partición de arranque", "Partition de démarrage", "Boot-Partition", "Partición de arranque"),
-    "ui_part_root": ("Arvor system", "Sistema Arvor", "Sistema Arvor", "Système Arvor", "Arvor-System", "Sistema Arvor"),
-    "ui_part_snap": ("Snapshot reserve", "Reserva para snapshots", "Reserva para snapshots", "Réserve de snapshots", "Snapshot-Reserve", "Reserva para snapshots"),
-    "ui_part_snap_d": ("free space kept in LVM for restore points", "espaço livre no LVM para pontos de restauração", "espacio libre en LVM para puntos de restauración", "espace libre LVM pour les points de restauration", "freier LVM-Platz für Wiederherstellungspunkte", "espazo libre no LVM para puntos de restauración"),
-    "ui_disk_small": ("This disk is too small. At least {min} GiB is required.", "Este disco é pequeno demais. São necessários pelo menos {min} GiB.", "Este disco es demasiado pequeño. Se requieren al menos {min} GiB.", "Ce disque est trop petit. Il faut au moins {min} GiB.", "Dieser Datenträger ist zu klein. Mindestens {min} GiB erforderlich.", "Este disco é demasiado pequeno. Fan falta polo menos {min} GiB."),
-    "ui_disk_erase": ("Everything on {disk} will be permanently erased.", "Tudo em {disk} será apagado permanentemente.", "Todo en {disk} se borrará permanentemente.", "Tout sur {disk} sera effacé définitivement.", "Alles auf {disk} wird dauerhaft gelöscht.", "Todo en {disk} borrarase permanentemente."),
-    "ui_advanced": ("Advanced options (filesystem, encryption)", "Opções avançadas (sistema de arquivos, criptografia)", "Opciones avanzadas (sistema de archivos, cifrado)", "Options avancées (système de fichiers, chiffrement)", "Erweiterte Optionen (Dateisystem, Verschlüsselung)", "Opcións avanzadas (sistema de ficheiros, cifrado)"),
-    "ui_part_bootfiles": ("Boot files", "Arquivos de boot", "Archivos de arranque", "Fichiers de démarrage", "Startdateien", "Ficheiros de arranque"),
-    "ui_sec_result": ("What will be created", "O que será criado", "Qué se creará", "Ce qui sera créé", "Was erstellt wird", "O que se creará"),
-    "ui_disk_none": ("No disks detected.", "Nenhum disco detectado.", "No se detectaron discos.", "Aucun disque détecté.", "Keine Datenträger gefunden.", "Non se detectaron discos."),
-    "ui_net_wired_d": ("Cable connection via Ethernet", "Conexão por cabo Ethernet", "Conexión por cable Ethernet", "Connexion filaire Ethernet", "Kabelverbindung über Ethernet", "Conexión por cable Ethernet"),
-    "ui_net_wifi_d": ("Connect to a wireless network", "Conectar a uma rede sem fio", "Conectar a una red inalámbrica", "Se connecter à un réseau sans fil", "Mit einem WLAN verbinden", "Conectar a unha rede sen fíos"),
-    "ui_split_auto_d": ("Sized automatically from the disk capacity", "Calculada automaticamente pela capacidade do disco", "Calculado automáticamente según la capacidad del disco", "Calculé automatiquement selon la capacité du disque", "Automatisch nach Datenträgergröße berechnet", "Calculado automaticamente pola capacidade do disco"),
-    "ui_split_manual_d": ("Choose the share for the system yourself", "Escolha você mesmo a fatia do sistema", "Elija usted mismo la parte del sistema", "Choisissez vous-même la part du système", "Anteil für das System selbst festlegen", "Escolla vostede a parte do sistema"),
-    "ui_sum_none": ("None", "Nenhum", "Ninguno", "Aucun", "Keine", "Ningún"),
-}
-EXTRA_TEXT = {lg: {k: v[i] for k, v in _EXTRA_RAW.items()} for i, lg in enumerate(_LANGS)}
-
-
 def tr(lang, key):
-    """translations.json first, then built-in extras, then English, then the key itself."""
-    for table in (TEXT.get(lang, {}), EXTRA_TEXT.get(lang, {}), TEXT.get("en", {}), EXTRA_TEXT.get("en", {})):
+    """translations.json first, then English, then the key itself."""
+    for table in (TEXT.get(lang, {}), TEXT.get("en", {})):
         if key in table:
             return table[key]
     return key
@@ -633,7 +552,7 @@ class Sys:
     def list_wifi_networks():
         if SIMULATE:
             return [
-                {"ssid": "NextFerret-5G", "signal": 92, "security": "WPA2"},
+                {"ssid": "Arvor-5G", "signal": 92, "security": "WPA2"},
                 {"ssid": "CasaNet-2.4G", "signal": 71, "security": "WPA2"},
                 {"ssid": "ARVOR-LAB", "signal": 54, "security": "WPA3"},
                 {"ssid": "Cafe-Free", "signal": 38, "security": ""},
@@ -1023,7 +942,7 @@ EOF
             swap_sh = """
 apt-get install -y --no-install-recommends zram-tools
 cat << 'ZRAM_EOF' > /etc/default/zramswap
-PERCENT=50
+PERCENT=100
 ALGO=zstd
 PRIORITY=100
 ZRAM_EOF
@@ -1056,6 +975,12 @@ echo "/swapfile none swap sw 0 0" >> /etc/fstab
         root_fs_pkgs = ""
         if not self.conf.get("use_ext4"):
             root_fs_pkgs = " xfsprogs"
+
+        user_sh = f"""clean_display_name=\"{self.conf.get('display_name', self.conf['user'])}\"
+useradd -m -s /bin/bash -c \"$clean_display_name\" -G sudo {self.conf['user']}
+chpasswd < /tmp/.creds
+shred -u /tmp/.creds 2>/dev/null || rm -f /tmp/.creds
+"""
 
         script = f"""#!/bin/bash
 set -e
@@ -1112,11 +1037,7 @@ systemctl enable NetworkManager
 {luks_sh}
 
 userdel -r live 2>/dev/null || true
-clean_display_name="{self.conf.get('display_name', self.conf['user'])}"
-useradd -m -s /bin/bash -c "$clean_display_name" -G sudo {self.conf['user']}
-chpasswd < /tmp/.creds
-shred -u /tmp/.creds 2>/dev/null || rm -f /tmp/.creds
-echo "{self.conf['hostname']}" > /etc/hostname
+{user_sh}echo "{self.conf['hostname']}" > /etc/hostname
 echo "127.0.1.1    {self.conf['hostname']}" >> /etc/hosts
 
 {de_sh}
@@ -1167,7 +1088,7 @@ systemctl enable arvor-guard.timer || true
 mkdir -p /etc/default
 cat > /etc/default/grub <<'EOF'
 GRUB_DEFAULT=0
-GRUB_TIMEOUT=5
+GRUB_TIMEOUT=0
 GRUB_DISTRIBUTOR="Arvor"
 GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
 GRUB_CMDLINE_LINUX="rd.lvm.lv=arvor_vg/root"
@@ -2925,295 +2846,12 @@ class InstallerGUI(QMainWindow):
         ]
         self.lbl_sum_text.setHtml("".join(self._sum_section(c, t, r) for c, t, r in sections))
 
-    def update_slide_ui(self):
-        s = self.slides[self.current_slide_idx]
-        svg_code = self.slide_svgs[self.current_slide_idx]
-        try:
-            renderer = QSvgRenderer(QByteArray(svg_code.encode('utf-8')))
-            pm = QPixmap(300, 240)
-            pm.fill(Qt.GlobalColor.transparent)
-            painter = QPainter(pm)
-            renderer.render(painter)
-            painter.end()
-            if not pm.isNull():
-                self.lbl_slide_art.setPixmap(pm)
-        except Exception:
-            pass
-
-        self.lbl_slide_title.setText(self.t(s["title_key"]))
-        self.lbl_slide_desc.setText(self.t(s["desc_key"]))
-        for i, dot in enumerate(self.slide_dots):
-            if i == self.current_slide_idx:
-                dot.setStyleSheet("background:#38bdf8; border-radius:4px; min-width:20px; max-width:20px; min-height:8px; max-height:8px;")
-            else:
-                dot.setStyleSheet("background:rgba(255,255,255,0.25); border-radius:4px; min-width:8px; max-width:8px; min-height:8px; max-height:8px;")
-
-    def next_slide(self):
-        self.current_slide_idx = (self.current_slide_idx + 1) % len(self.slides)
-        self.update_slide_ui()
-
-    def prev_slide(self):
-        self.current_slide_idx = (self.current_slide_idx - 1) % len(self.slides)
-        self.update_slide_ui()
-
     def create_install_page(self):
         w = QWidget()
         l = QVBoxLayout(w)
         l.setContentsMargins(0, 0, 0, 0)
         l.setSpacing(16)
         l.addWidget(self.create_title("step_install"))
-
-        self.slide_svgs = [
-            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 280" width="300" height="240">
-              <defs>
-                <linearGradient id="g1" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.9"/>
-                  <stop offset="100%" stop-color="#2563eb" stop-opacity="0.3"/>
-                </linearGradient>
-              </defs>
-              <polygon points="260,20 315,95 260,75 205,95" fill="none" stroke="#38bdf8" stroke-width="1.5" opacity="0.3"/>
-              <polygon points="260,75 335,160 260,140 185,160" fill="none" stroke="#38bdf8" stroke-width="1.5" opacity="0.3"/>
-              <polygon points="260,140 350,225 260,205 170,225" fill="none" stroke="#38bdf8" stroke-width="1.5" opacity="0.3"/>
-              <path d="M 230 60 L 295 95 C 295 160 230 205 230 205 C 230 205 165 160 165 95 Z" fill="url(#g1)" stroke="#60a5fa" stroke-width="2"/>
-              <circle cx="230" cy="130" r="28" fill="#0f172a" opacity="0.85" stroke="#38bdf8" stroke-width="2"/>
-              <path d="M 230 112 A 18 18 0 1 1 212 130" fill="none" stroke="#38bdf8" stroke-width="3.5" stroke-linecap="round"/>
-              <polygon points="212,117 220,112 212,107" fill="#38bdf8"/>
-              <polyline points="230 119 230 130 238 134" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
-              <circle cx="135" cy="75" r="3" fill="#38bdf8" opacity="0.6"/>
-              <circle cx="150" cy="225" r="2.5" fill="#38bdf8" opacity="0.4"/>
-            </svg>""",
-
-            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 280" width="300" height="240">
-              <defs>
-                <linearGradient id="g2" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#34d399" stop-opacity="0.85"/>
-                  <stop offset="100%" stop-color="#059669" stop-opacity="0.25"/>
-                </linearGradient>
-              </defs>
-              <polygon points="250,25 320,60 300,180 250,250 200,180 180,60" fill="none" stroke="#34d399" stroke-width="1.5" opacity="0.35"/>
-              <polygon points="250,50 295,75 280,165 250,215 220,165 205,75" fill="url(#g2)" stroke="#10b981" stroke-width="2"/>
-              <circle cx="250" cy="115" r="16" fill="#0f172a" stroke="#34d399" stroke-width="2"/>
-              <path d="M 243 115 L 243 107 C 243 103 257 103 257 107 L 257 115" fill="none" stroke="#34d399" stroke-width="2.5" stroke-linecap="round"/>
-              <circle cx="250" cy="122" r="3" fill="#ffffff"/>
-              <line x1="150" y1="135" x2="195" y2="135" stroke="#34d399" stroke-width="1.5" opacity="0.5" stroke-dasharray="4,4"/>
-              <circle cx="150" cy="135" r="3" fill="#34d399"/>
-            </svg>""",
-
-            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 280" width="300" height="240">
-              <defs>
-                <linearGradient id="g3" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.9"/>
-                  <stop offset="100%" stop-color="#6366f1" stop-opacity="0.3"/>
-                </linearGradient>
-              </defs>
-              <ellipse cx="250" cy="135" rx="80" ry="32" fill="none" stroke="#a78bfa" stroke-width="1.5" opacity="0.45" transform="rotate(-30 250 135)"/>
-              <ellipse cx="250" cy="135" rx="80" ry="32" fill="none" stroke="#a78bfa" stroke-width="1.5" opacity="0.45" transform="rotate(30 250 135)"/>
-              <ellipse cx="250" cy="135" rx="80" ry="32" fill="none" stroke="#a78bfa" stroke-width="1.5" opacity="0.45" transform="rotate(90 250 135)"/>
-              <polygon points="250,95 288,117 250,139 212,117" fill="#c4b5fd" opacity="0.9"/>
-              <polygon points="212,117 250,139 250,183 212,161" fill="#8b5cf6" opacity="0.8"/>
-              <polygon points="288,117 250,139 250,183 288,161" fill="#6d28d9" opacity="0.95"/>
-              <circle cx="315" cy="95" r="4" fill="#a78bfa"/>
-              <circle cx="185" cy="175" r="3.5" fill="#c4b5fd"/>
-            </svg>""",
-
-            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 280" width="300" height="240">
-              <defs>
-                <linearGradient id="treeGrad1" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#38bdf8"/>
-                  <stop offset="100%" stop-color="#0284c7"/>
-                </linearGradient>
-                <linearGradient id="treeGrad2" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#60a5fa"/>
-                  <stop offset="100%" stop-color="#2563eb"/>
-                </linearGradient>
-                <linearGradient id="treeGrad3" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#818cf8"/>
-                  <stop offset="100%" stop-color="#4f46e5"/>
-                </linearGradient>
-              </defs>
-              <polygon points="250,20 288,78 250,65" fill="url(#treeGrad1)" opacity="0.95"/>
-              <polygon points="250,20 212,78 250,65" fill="url(#treeGrad1)" opacity="0.75"/>
-              <polygon points="250,65 315,145 250,128" fill="url(#treeGrad2)" opacity="0.95"/>
-              <polygon points="250,65 185,145 250,128" fill="url(#treeGrad2)" opacity="0.75"/>
-              <polygon points="250,128 340,218 250,195" fill="url(#treeGrad3)" opacity="0.95"/>
-              <polygon points="250,128 160,218 250,195" fill="url(#treeGrad3)" opacity="0.75"/>
-              <polygon points="238,195 262,195 264,250 236,250" fill="#475569"/>
-              <line x1="250" y1="20" x2="310" y2="30" stroke="#38bdf8" stroke-width="1.5" opacity="0.6"/>
-              <circle cx="310" cy="30" r="4" fill="#38bdf8"/>
-              <line x1="185" y1="145" x2="145" y2="130" stroke="#60a5fa" stroke-width="1.5" opacity="0.5"/>
-              <circle cx="145" cy="130" r="3" fill="#60a5fa"/>
-            </svg>""",
-
-            """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 350 240" width="300" height="240">
-              <defs>
-                <linearGradient id="debRed" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#ff2a6d"/>
-                  <stop offset="50%" stop-color="#d70a53"/>
-                  <stop offset="100%" stop-color="#99002a"/>
-                </linearGradient>
-                <linearGradient id="arvT1" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#38bdf8"/>
-                  <stop offset="100%" stop-color="#0284c7"/>
-                </linearGradient>
-                <linearGradient id="arvT2" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#60a5fa"/>
-                  <stop offset="100%" stop-color="#2563eb"/>
-                </linearGradient>
-                <linearGradient id="arvT3" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#818cf8"/>
-                  <stop offset="100%" stop-color="#4f46e5"/>
-                </linearGradient>
-              </defs>
-              <g transform="translate(18, 20) scale(1.18)">
-                <g fill="url(#debRed)">
-                  <path d="M60.969,47.645c-1.494,0.02,0.281,0.768,2.232,1.069 c0.541-0.422,1.027-0.846,1.463-1.26C63.451,47.751,62.215,47.758,60.969,47.645"/>
-                  <path d="M68.986,45.646c0.893-1.229,1.541-2.573,1.77-3.963 c-0.201,0.99-0.736,1.845-1.244,2.749c-2.793,1.759-0.264-1.044-0.002-2.111C66.508,46.104,69.096,44.589,68.986,45.646"/>
-                  <path d="M71.949,37.942c0.182-2.691-0.529-1.839-0.768-0.814 C71.459,37.274,71.68,39.026,71.949,37.942"/>
-                  <path d="M55.301,1.163c0.798,0.142,1.724,0.252,1.591,0.443 C57.768,1.413,57.965,1.239,55.301,1.163"/>
-                  <path d="M56.893,1.606l-0.561,0.117l0.523-0.048L56.893,1.606"/>
-                  <path d="M81.762,38.962c0.09,2.416-0.705,3.59-1.424,5.666l-1.293,0.643 c-1.057,2.054,0.105,1.304-0.652,2.937c-1.652,1.467-5.006,4.589-6.08,4.875c-0.785-0.017,0.531-0.926,0.703-1.281 c-2.209,1.516-1.773,2.276-5.152,3.199l-0.098-0.221c-8.33,3.92-19.902-3.847-19.75-14.443c-0.088,0.672-0.253,0.504-0.437,0.774 c-0.43-5.451,2.518-10.926,7.49-13.165c4.863-2.406,10.564-1.42,14.045,1.829c-1.912-2.506-5.721-5.163-10.232-4.917 c-4.421,0.072-8.558,2.881-9.938,5.932c-2.264,1.425-2.528,5.496-3.514,6.242c-1.329,9.76,2.497,13.975,8.97,18.936 c1.016,0.686,0.286,0.791,0.422,1.313c-2.15-1.006-4.118-2.526-5.738-4.387c0.86,1.257,1.787,2.479,2.986,3.439 c-2.029-0.685-4.738-4.913-5.527-5.085c3.495,6.258,14.178,10.975,19.775,8.634c-2.59,0.096-5.879,0.053-8.787-1.022 c-1.225-0.629-2.884-1.93-2.587-2.173c7.636,2.851,15.522,2.158,22.128-3.137c1.682-1.31,3.518-3.537,4.049-3.567 c-0.799,1.202,0.137,0.578-0.477,1.639c1.672-2.701-0.729-1.1,1.73-4.664l0.908,1.25c-0.34-2.244,2.785-4.966,2.467-8.512 c0.717-1.084,0.799,1.168,0.039,3.662c1.055-2.767,0.279-3.212,0.549-5.496c0.291,0.768,0.678,1.583,0.875,2.394 c-0.688-2.675,0.703-4.503,1.049-6.058c-0.342-0.15-1.061,1.182-1.227-1.976c0.025-1.372,0.383-0.719,0.52-1.057 c-0.268-0.155-0.975-1.207-1.404-3.224c0.309-0.475,0.832,1.229,1.256,1.298c-0.273-1.603-0.742-2.826-0.762-4.057 c-1.24-2.59-0.439,0.346-1.443-1.112c-1.32-4.114,1.094-0.955,1.258-2.823c1.998,2.895,3.137,7.385,3.662,9.244 c-0.4-2.267-1.045-4.464-1.834-6.589c0.609,0.257-0.979-4.663,0.791-1.405c-1.889-6.945-8.078-13.435-13.773-16.479 c0.695,0.637,1.574,1.437,1.26,1.563c-2.834-1.685-2.336-1.818-2.742-2.53c-2.305-0.939-2.459,0.077-3.984,0.002 c-4.35-2.308-5.188-2.063-9.191-3.507l0.182,0.852c-2.881-0.96-3.357,0.362-6.47,0.002c-0.189-0.147,0.998-0.536,1.976-0.677 c-2.786,0.368-2.656-0.55-5.382,0.101c0.671-0.471,1.383-0.784,2.099-1.184c-2.271,0.138-5.424,1.322-4.451,0.244 c-3.705,1.654-10.286,3.975-13.979,7.438l-0.116-0.776c-1.692,2.031-7.379,6.066-7.832,8.699l-0.453,0.105 c-0.879,1.491-1.45,3.18-2.148,4.713c-1.151,1.963-1.688,0.756-1.524,1.064c-2.265,4.592-3.392,8.45-4.363,11.616 c0.692,1.035,0.017,6.232,0.278,10.391c-1.136,20.544,14.418,40.489,31.42,45.093c2.492,0.893,6.197,0.861,9.349,0.949 c-3.718-1.064-4.198-0.563-7.822-1.826c-2.613-1.232-3.185-2.637-5.037-4.244l0.733,1.295c-3.63-1.285-2.111-1.59-5.065-2.525 l0.783-1.021c-1.177-0.09-3.117-1.982-3.647-3.033l-1.288,0.051c-1.546-1.906-2.371-3.283-2.31-4.35l-0.416,0.742 c-0.471-0.809-5.691-7.158-2.983-5.68c-0.503-0.458-1.172-0.747-1.897-2.066l0.551-0.629c-1.301-1.677-2.398-3.826-2.314-4.542 c0.695,0.938,1.177,1.114,1.655,1.275c-3.291-8.164-3.476-0.449-5.967-8.31l0.526-0.042c-0.403-0.611-0.65-1.27-0.974-1.919 l0.23-2.285c-2.368-2.736-0.662-11.645-0.319-16.53c0.235-1.986,1.977-4.101,3.3-7.418l-0.806-0.138 c1.542-2.688,8.802-10.799,12.166-10.383c1.629-2.046-0.324-0.008-0.643-0.522c3.579-3.703,4.704-2.616,7.119-3.283 c2.603-1.545-2.235,0.604-1.001-0.589c4.503-1.149,3.19-2.614,9.063-3.197c0.62,0.352-1.437,0.544-1.953,1.001 c3.75-1.836,11.869-1.417,17.145,1.018c6.117,2.861,12.994,11.314,13.266,19.267l0.309,0.083 c-0.156,3.162,0.484,6.819-0.627,10.177L81.762,38.962"/>
-                  <path d="M44.658,49.695l-0.211,1.047c0.983,1.335,1.763,2.781,3.016,3.821 C46.561,52.804,45.892,52.077,44.658,49.695"/>
-                  <path d="M46.979,49.605c-0.52-0.576-0.826-1.268-1.172-1.956 c0.33,1.211,1.006,2.252,1.633,3.312L46.979,49.605"/>
-                  <path d="M88.063,40.675l-0.219,0.552c-0.402,2.858-1.273,5.686-2.605,8.309 C86.711,46.769,87.66,43.742,88.063,40.675"/>
-                  <path d="M55.598,0.446C56.607,0.077,58.08,0.243,59.154,0c-1.398,0.117-2.789,0.187-4.162,0.362 L55.598,0.446"/>
-                  <path d="M20.127,19.308c0.233,2.154-1.62,2.991,0.41,1.569 C21.627,18.423,20.113,20.2,20.127,19.308"/>
-                  <path d="M17.739,29.282c0.469-1.437,0.553-2.299,0.732-3.132 C17.178,27.804,17.875,28.157,17.739,29.282"/>
-                  <path d="M66.926,111.533l-3.838,3.836l-3.836-3.836l3.836-3.836L66.926,111.533"/>
-                </g>
-                <g fill="#f1f5f9">
-                  <path d="M13.437,125.506c-0.045,0.047-0.045,7.506-0.138,9.453c-0.092,1.574-0.232,4.957-3.568,4.957 c-3.429,0-4.263-3.939-4.541-5.652c-0.324-1.9-0.324-3.477-0.324-4.17c0-2.225,0.139-8.436,5.375-8.436 c1.576,0,2.456,0.465,3.151,0.834L13.437,125.506z M0,130.975c0,13.066,6.951,13.066,7.97,13.066 c2.873,0,4.727-1.576,5.514-4.309l0.093,4.123c0.881-0.047,1.761-0.139,3.197-0.139c0.51,0,0.926,0,1.298,0.047 c0.371,0,0.741,0.045,1.158,0.092c-0.741-1.482-1.297-4.818-1.297-12.049c0-7.043,0-18.951,0.602-22.566 c-1.667,0.789-3.105,1.299-6.256,1.576c1.251,1.344,1.251,2.039,1.251,8.154c-0.879-0.277-1.992-0.602-3.892-0.602 C1.344,118.369,0,125.598,0,130.975"/>
-                  <path d="M25.13,128.609c0.047-3.846,0.835-7.275,4.124-7.275c3.615,0,3.891,3.984,3.799,7.275H25.13z M37.64,129.074c0-5.422-1.065-10.752-7.923-10.752c-9.452,0-9.452,10.475-9.452,12.697c0,9.406,4.216,13.113,11.306,13.113 c3.149,0,4.68-0.461,5.514-0.695c-0.046-1.668,0.185-2.734,0.465-4.17c-0.975,0.604-2.226,1.391-5.006,1.391 c-7.229,0-7.322-6.582-7.322-8.852H37.55L37.64,129.074"/>
-                  <path d="M52.715,131.066c0,4.309-0.787,10.102-6.162,10.102c-0.742,0-1.668-0.141-2.27-0.279 c-0.093-1.668-0.093-4.541-0.093-7.877c0-3.986,0.416-6.068,0.742-7.09c0.972-3.289,3.15-3.334,3.566-3.334 C52.02,122.588,52.715,127.453,52.715,131.066z M39.417,136.117c0,3.43,0,5.375-0.556,6.857c1.9,0.742,4.262,1.158,7.09,1.158 c1.807,0,7.043,0,9.869-5.791c1.344-2.688,1.807-6.303,1.807-9.037c0-1.668-0.186-5.328-1.529-7.646 c-1.296-2.176-3.382-3.289-5.605-3.289c-4.449,0-5.746,3.707-6.44,5.607c0-2.363,0.045-10.611,0.415-14.828 c-3.011,1.391-4.866,1.621-6.857,1.807c1.807,0.74,1.807,3.801,1.807,13.764V136.117"/>
-                  <path d="M66.535,143.855c-0.928-0.139-1.578-0.232-2.922-0.232c-1.48,0-2.502,0.094-3.566,0.232 c0.463-0.881,0.648-1.299,0.787-4.309c0.186-4.125,0.232-15.154-0.092-17.471c-0.232-1.762-0.648-2.039-1.297-2.502 c3.799-0.371,4.865-0.648,6.625-1.482c-0.369,2.037-0.418,3.059-0.418,6.162C65.561,140.242,65.514,141.955,66.535,143.855"/>
-                  <path d="M81.373,130.74c-0.092,2.92-0.139,4.959-0.928,6.58c-0.973,2.086-2.594,2.688-3.799,2.688 c-2.783,0-3.383-2.316-3.383-4.586c0-4.355,3.893-4.682,5.652-4.682H81.373z M68.629,136.441c0,2.92,0.881,5.838,3.477,7.09 c1.158,0.51,2.316,0.51,2.688,0.51c4.264,0,5.699-3.152,6.58-5.098c-0.047,2.039,0,3.289,0.139,4.912 c0.834-0.047,1.668-0.139,3.059-0.139c0.787,0,1.529,0.092,2.316,0.139c-0.51-0.787-0.787-1.252-0.928-3.059 c-0.092-1.76-0.092-3.521-0.092-5.977l0.047-9.453c0-3.523-0.928-6.998-7.879-6.998c-4.586,0-7.273,1.391-8.617,2.086 c0.557,1.02,1.02,1.898,1.436,3.893c1.809-1.576,4.172-2.41,6.58-2.41c3.848,0,3.848,2.549,3.848,6.162 c-0.881-0.045-1.623-0.137-2.875-0.137C72.521,127.963,68.629,130.23,68.629,136.441"/>
-                  <path d="M108.063,139.268c0.047,1.576,0.047,3.244,0.695,4.588c-1.021-0.092-1.623-0.232-3.521-0.232 c-1.113,0-1.715,0.094-2.596,0.232c0.184-0.602,0.279-0.834,0.371-1.623c0.139-1.064,0.232-4.633,0.232-5.885v-5.004 c0-2.178,0-5.33-0.141-6.441c-0.092-0.787-0.322-2.918-3.012-2.918c-2.641,0-3.521,1.945-3.846,3.521 c-0.369,1.621-0.369,3.383-0.369,10.24c0.045,5.932,0.045,6.486,0.508,8.109c-0.787-0.092-1.76-0.184-3.15-0.184 c-1.113,0-1.854,0.045-2.779,0.184c0.324-0.742,0.51-1.113,0.602-3.707c0.094-2.549,0.279-15.061-0.141-18.025 c-0.23-1.809-0.695-2.225-1.203-2.688c3.754-0.186,4.957-0.789,6.117-1.389v4.91c0.555-1.438,1.713-4.635,6.348-4.635 c5.793,0,5.838,4.217,5.885,6.996V139.268"/>
-                </g>
-              </g>
-              <text x="175" y="105" text-anchor="middle" fill="#64748b" font-size="34" font-family="-apple-system, sans-serif" font-weight="300">+</text>
-              <g transform="translate(225, 20)">
-                <polygon points="45,10 70,48 45,40" fill="url(#arvT1)" opacity="0.95"/>
-                <polygon points="45,10 20,48 45,40" fill="url(#arvT1)" opacity="0.75"/>
-                <polygon points="45,40 85,88 45,78" fill="url(#arvT2)" opacity="0.95"/>
-                <polygon points="45,40 5,88 45,78" fill="url(#arvT2)" opacity="0.75"/>
-                <polygon points="45,78 100,132 45,118" fill="url(#arvT3)" opacity="0.95"/>
-                <polygon points="45,78 -10,132 45,118" fill="url(#arvT3)" opacity="0.75"/>
-                <polygon points="37,118 53,118 55,142 35,142" fill="#475569"/>
-                <text x="45" y="170" text-anchor="middle" fill="#f1f5f9" font-size="16" font-family="-apple-system, sans-serif" font-weight="800" letter-spacing="3">ARVOR</text>
-              </g>
-            </svg>"""
-        ]
-
-        self.slide_card = QFrame()
-        self.slide_card.setStyleSheet("""
-            QFrame#showcase_banner {
-                background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #0a1120, stop:0.45 #132238, stop:1 #0c182b);
-                border: 1px solid #1e293b;
-                border-radius: 18px;
-            }
-        """)
-        self.slide_card.setObjectName("showcase_banner")
-        self.slide_card.setFixedHeight(290)
-
-        banner_main_layout = QVBoxLayout(self.slide_card)
-        banner_main_layout.setContentsMargins(15, 20, 15, 14)
-
-        center_h_layout = QHBoxLayout()
-        center_h_layout.setSpacing(12)
-
-        self.btn_slide_prev = QPushButton("❮")
-        self.btn_slide_prev.setFixedSize(36, 36)
-        self.btn_slide_prev.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_slide_prev.setStyleSheet("""
-            QPushButton {
-                background-color: rgba(255, 255, 255, 0.08);
-                color: #e2e8f0;
-                border: 1px solid rgba(255, 255, 255, 0.15);
-                border-radius: 18px;
-                font-size: 14px;
-                font-weight: bold;
-                padding: 0;
-            }
-            QPushButton:hover {
-                background-color: rgba(255, 255, 255, 0.22);
-                border-color: #38bdf8;
-                color: #ffffff;
-            }
-        """)
-        self.btn_slide_prev.clicked.connect(self.prev_slide)
-        center_h_layout.addWidget(self.btn_slide_prev, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        text_layout = QVBoxLayout()
-        text_layout.setContentsMargins(15, 10, 10, 10)
-        text_layout.setSpacing(10)
-
-        self.lbl_slide_title = QLabel()
-        self.lbl_slide_title.setStyleSheet("font-size: 20px; font-weight: 700; color: #ffffff; line-height: 1.3;")
-        self.lbl_slide_title.setWordWrap(True)
-
-        self.lbl_slide_desc = QLabel()
-        self.lbl_slide_desc.setStyleSheet("font-size: 13.5px; color: #94a3b8; line-height: 1.6;")
-        self.lbl_slide_desc.setWordWrap(True)
-
-        text_layout.addWidget(self.lbl_slide_title)
-        text_layout.addWidget(self.lbl_slide_desc)
-        text_layout.addStretch()
-
-        center_h_layout.addLayout(text_layout, 6)
-
-        self.lbl_slide_art = QLabel()
-        self.lbl_slide_art.setFixedSize(300, 240)
-        self.lbl_slide_art.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        center_h_layout.addWidget(self.lbl_slide_art, 5, Qt.AlignmentFlag.AlignVCenter)
-
-        self.btn_slide_next = QPushButton("❯")
-        self.btn_slide_next.setFixedSize(36, 36)
-        self.btn_slide_next.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_slide_next.setStyleSheet("""
-            QPushButton {
-                background-color: rgba(255, 255, 255, 0.08);
-                color: #e2e8f0;
-                border: 1px solid rgba(255, 255, 255, 0.15);
-                border-radius: 18px;
-                font-size: 14px;
-                font-weight: bold;
-                padding: 0;
-            }
-            QPushButton:hover {
-                background-color: rgba(255, 255, 255, 0.22);
-                border-color: #38bdf8;
-                color: #ffffff;
-            }
-        """)
-        self.btn_slide_next.clicked.connect(self.next_slide)
-        center_h_layout.addWidget(self.btn_slide_next, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        banner_main_layout.addLayout(center_h_layout, 1)
-
-        dots_layout = QHBoxLayout()
-        dots_layout.setSpacing(8)
-        dots_layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.slide_dots = []
-        for i in range(5):
-            dot = QFrame()
-            dot.setFixedSize(8, 8)
-            dot.setStyleSheet("background:rgba(255,255,255,0.25); border-radius:4px;")
-            self.slide_dots.append(dot)
-            dots_layout.addWidget(dot)
-
-        banner_main_layout.addLayout(dots_layout)
-
-        self.slides = [
-            {"title_key": "slide1_title", "desc_key": "slide1_desc"},
-            {"title_key": "slide2_title", "desc_key": "slide2_desc"},
-            {"title_key": "slide3_title", "desc_key": "slide3_desc"},
-            {"title_key": "slide4_title", "desc_key": "slide4_desc"},
-            {"title_key": "slide5_title", "desc_key": "slide5_desc"}
-        ]
-        self.current_slide_idx = 0
-        self.update_slide_ui()
-
-        self.slide_timer = QTimer(self)
-        self.slide_timer.timeout.connect(self.next_slide)
 
         self.status_card, scl = self._create_card()
         scl.setSpacing(14)
@@ -3285,6 +2923,7 @@ class InstallerGUI(QMainWindow):
         self.txt_log.setProperty("log", "true")
         self.txt_log.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.txt_log.setMinimumHeight(150)
+        self.txt_log.setMaximumWidth(780)
         self.txt_log.setReadOnly(True)
         self.txt_log.hide()
 
@@ -3298,28 +2937,38 @@ class InstallerGUI(QMainWindow):
 
         self.btn_toggle_log.clicked.connect(toggle_log)
 
-        l.addWidget(self.slide_card)
-        l.addWidget(self.status_card)
-        l.addWidget(self.btn_toggle_log)
-        l.addWidget(self.txt_log, 1)
-        l.addStretch()
+        self.status_card.setMaximumWidth(780)
+
+        l.addStretch(1)
+        l.addWidget(self.status_card, 0, Qt.AlignmentFlag.AlignHCenter)
+        l.addWidget(self.btn_toggle_log, 0, Qt.AlignmentFlag.AlignHCenter)
+        l.addWidget(self.txt_log, 2, Qt.AlignmentFlag.AlignHCenter)
+        l.addStretch(1)
         return w
 
     def create_finish_page(self):
         w = QWidget()
-        l = QVBoxLayout()
-        l.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        l = QVBoxLayout(w)
+        l.setContentsMargins(0, 0, 0, 0)
+
+        content = QWidget()
+        content.setMaximumWidth(640)
+        cl = QVBoxLayout(content)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
+        cl.setAlignment(Qt.AlignmentFlag.AlignHCenter)
 
         badge = QLabel()
-        badge.setFixedSize(120, 120)
+        badge.setFixedSize(110, 110)
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setPixmap(svg_pixmap("check", "#ffffff", 60, 2.6))
-        badge.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #34d399,stop:1 #059669);border-radius:60px;")
+        badge.setPixmap(svg_pixmap("check", "#ffffff", 54, 2.6))
+        badge.setStyleSheet("background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #34d399,stop:1 #059669);border-radius:55px;")
 
         title = QLabel(self.t("finish_msg"))
         title.setProperty("text_key", "finish_msg")
         title.setProperty("heading", "true")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setWordWrap(True)
 
         sub = QLabel(self.t("finish_sub"))
         sub.setProperty("text_key", "finish_sub")
@@ -3333,14 +2982,15 @@ class InstallerGUI(QMainWindow):
         hint.setWordWrap(True)
         hint.setStyleSheet("font-size:13px;color:#94a3b8;margin-top:6px;")
 
-        l.addStretch()
-        l.addWidget(badge, 0, Qt.AlignmentFlag.AlignHCenter)
-        l.addSpacing(30)
-        l.addWidget(title)
-        l.addWidget(sub)
-        l.addWidget(hint)
-        l.addStretch()
-        w.setLayout(l)
+        cl.addWidget(badge, 0, Qt.AlignmentFlag.AlignHCenter)
+        cl.addSpacing(24)
+        cl.addWidget(title)
+        cl.addWidget(sub)
+        cl.addWidget(hint)
+
+        l.addStretch(1)
+        l.addWidget(content, 0, Qt.AlignmentFlag.AlignHCenter)
+        l.addStretch(1)
         return w
 
     def validate_current_page(self):
@@ -3474,7 +3124,6 @@ class InstallerGUI(QMainWindow):
 
         self.txt_log.clear()
         self.txt_log.hide()
-        self.slide_card.show()
         self.btn_toggle_log.setText(self.t("view_log"))
         self.pbar_anim.stop()
         self.pbar.setValue(0)
@@ -3488,8 +3137,6 @@ class InstallerGUI(QMainWindow):
         self.install_t0 = time.time()
         self.tick_elapsed()
         self.elapsed_timer.start(1000)
-        if hasattr(self, 'slide_timer'):
-            self.slide_timer.start(5000)
 
         self.worker = InstallWorker(self.conf, self.sys_locale)
         self.worker.log_msg.connect(self.txt_log.append)
@@ -3499,8 +3146,6 @@ class InstallerGUI(QMainWindow):
         self.worker.start()
 
     def install_done(self, success):
-        if hasattr(self, 'slide_timer'):
-            self.slide_timer.stop()
         self.elapsed_timer.stop()
         self.install_spinner.stop()
         self.install_spinner.hide()
@@ -3513,7 +3158,6 @@ class InstallerGUI(QMainWindow):
             self.nav_container.show()
             self.refresh_nav()
         else:
-            self.slide_card.hide()
             self.phase_chips[getattr(self, "current_phase", 0)].set_state("failed")
             self.install_ok.setPixmap(svg_pixmap("x-circle", "#dc2626", 30, 2))
             self.install_ok.show()
@@ -3549,7 +3193,7 @@ if __name__ == "__main__":
 
     gui = InstallerGUI()
     gui.apply_styles()
-    gui.showMaximized()
+    gui.showFullScreen()
     gui.raise_()
     gui.activateWindow()
 
