@@ -1,5 +1,5 @@
 // The Arvor Project, 2026.
-// Maintainer: Hludwig (@hludwig-nf) Note: Compile it with GCC 16 or an compiler which supports C++26.
+// Maintainer: Hludwig Grunwil (@hludwig-grunwil) Note: Compile it with GCC 16 or an compiler which supports C++26.
 
 #include <algorithm>
 #include <array>
@@ -310,7 +310,8 @@ void log_warning(std::string_view msg) {
 
 namespace {
 
-constexpr std::string_view kWeldVersion = "6.3.0";
+constexpr std::string_view kWeldVersion = "6.3.1";
+constexpr std::string_view kSnapLvName = "weld";
 constexpr std::string_view kTreeRoot = "/nsm/weld/root";
 constexpr std::string_view kNfTreeBin = "/usr/bin/nsm";
 constexpr std::string_view kAutoSnapDir = "/nsm/snapshots/auto";
@@ -342,6 +343,7 @@ const std::string g_weld_trusted_keys_dir{kWeldTrustedKeysDir};
 bool g_assume_yes = false;
 bool g_force_reinstall = false;
 bool g_simulate_mode = false;
+bool g_on_reboot = false;
 
 std::atomic<bool> g_sandbox_active{false};
 std::atomic<int> g_dpkg_lock_fd{-1};
@@ -1637,6 +1639,7 @@ void show_help() {
 
     std::print("{}Options:{}\n", kHdr, kReset);
     std::print("  {}-now{}                      Skip sandbox verification and apply directly to the host\n", kDim, kReset);
+    std::print("  {}-on-reboot{}                Run in the sandbox and merge the changes into the host on the next reboot\n", kDim, kReset);
     std::print("  {}-s{}                        Show what would be done without changing anything\n", kDim, kReset);
     std::print("  {}-y{}                        Assume yes to all confirmation prompts\n", kDim, kReset);
     std::print("  {}-h{}                        Show this help message\n", kDim, kReset);
@@ -1838,21 +1841,57 @@ bool create_snapshot(const std::string& name) {
 }
 
 bool manage_sandbox(std::string_view action) {
-    if (action != "create" && action != "delete") return false;
+    if (action != "create" && action != "delete" && action != "merge") return false;
 
     std::string root_dev = get_root_device();
     std::string vg_name = get_vg_name(root_dev);
     g_cached_root_dev = root_dev;
     g_cached_vg_name = vg_name;
 
-    constexpr std::string_view kSnapLvName = "weld_sandbox_snap";
     const std::string snap_lv_name{kSnapLvName};
     std::string snap_dev = vg_name.empty()
         ? std::string{}
         : std::format("/dev/{}/{}", vg_name, snap_lv_name);
     g_cached_snap_dev = snap_dev;
 
+    if (action == "merge") {
+        umount_fs();
+        if (root_dev.empty() || vg_name.empty() || !is_safe_device_path(root_dev)) {
+            log_error("unable to determine the root LVM device or volume group.");
+            return false;
+        }
+        if (access(snap_dev.c_str(), F_OK) != 0) {
+            log_error(std::format("sandbox snapshot {} was not found.", snap_dev));
+            return false;
+        }
+        if (exec_argv_devnull_out_checked({"lvconvert", "--merge", snap_dev}) != 0) {
+            log_error(std::format("failed to schedule the merge of the sandbox snapshot {}.", snap_dev));
+            return false;
+        }
+        g_sandbox_active.store(false);
+        g_cached_snap_dev.clear();
+        return true;
+    }
+
     if (action == "create") {
+        if (!snap_dev.empty() && access(snap_dev.c_str(), F_OK) == 0) {
+            std::string snap_attrs = trim(exec_argv_capture(
+                {"lvs", "--noheadings", "-o", "lv_attr", snap_dev}));
+            if (snap_attrs.find('S') != std::string::npos) {
+                log_error("a sandbox merge is already scheduled for the next reboot; "
+                          "reboot the system before starting a new transaction.");
+                return false;
+            }
+        }
+        if (!root_dev.empty()) {
+            std::string root_attrs = trim(exec_argv_capture(
+                {"lvs", "--noheadings", "-o", "lv_attr", root_dev}));
+            if (root_attrs.find('O') != std::string::npos) {
+                log_error("a sandbox merge is already scheduled for the next reboot; "
+                          "reboot the system before starting a new transaction.");
+                return false;
+            }
+        }
         umount_fs();
         remove_sandbox_snapshot(snap_dev);
         exec_argv_devnull_out_checked({"mkdir", "-p", "/nsm/weld"});
@@ -1992,7 +2031,7 @@ void cleanup_sandbox_on_exit() {
                 : get_vg_name(get_root_device());
             std::string snap_dev = g_cached_snap_dev;
             if (snap_dev.empty() && !vg_name.empty()) {
-                snap_dev = "/dev/" + vg_name + "/weld_sandbox_snap";
+                snap_dev = std::format("/dev/{}/{}", vg_name, kSnapLvName);
             }
             remove_sandbox_snapshot(snap_dev);
             g_cached_snap_dev.clear();
@@ -3053,7 +3092,7 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
         return false;
     }
 
-    FetchLineDisplay display("Syncing Weld Repositories");
+    FetchLineDisplay display("Syncing Repositories");
     std::atomic<int> completed(0);
     std::atomic<std::uint64_t> fetched_bytes(0);
     const int total = static_cast<int>(sources.size());
@@ -3068,17 +3107,18 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
             const std::string meta_url = source.base_url + "/releases/" + source.release
                 + "/" + std::string{kWeldIndexFileName};
             const std::string sig_url = meta_url + ".minisig";
+            const std::string repo_desc = source.base_url + " " + source.release;
 
             auto report_progress = [&display, &completed, total] {
                 int done = completed.fetch_add(1) + 1;
                 display.set_status((done * 100) / total);
             };
 
-            display.begin_item(&source, source.base_url, 0);
+            display.begin_item(&source, repo_desc, 0);
 
             std::string metadata = curl_fetch_string(meta_url);
             if (metadata.empty()) {
-                display.finish_item(&source, source.base_url, FetchLineDisplay::ItemOutcome::Err, 0);
+                display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Err, 0);
                 display.print_message(render_error_line(
                     "Failed to fetch repository metadata from " + meta_url + "."));
                 report_progress();
@@ -3087,7 +3127,7 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
 
             std::string signature = curl_fetch_string(sig_url);
             if (signature.empty()) {
-                display.finish_item(&source, source.base_url, FetchLineDisplay::ItemOutcome::Err,
+                display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Err,
                                     metadata.size());
                 display.print_message(render_error_line(
                     "The repository (" + source.base_url
@@ -3098,7 +3138,7 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
 
             auto verified = verify_repo_metadata_signature(metadata, signature);
             if (!verified) {
-                display.finish_item(&source, source.base_url, FetchLineDisplay::ItemOutcome::Err,
+                display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Err,
                                     metadata.size() + signature.size());
                 display.print_message(render_error_line(
                     "The repository (" + source.base_url
@@ -3113,7 +3153,7 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
                 || !write_text_file(release_dir + "/" + std::string{kWeldIndexFileName}, metadata)
                 || !write_text_file(release_dir + "/" + std::string{kWeldIndexFileName} + ".minisig",
                                     signature)) {
-                display.finish_item(&source, source.base_url, FetchLineDisplay::ItemOutcome::Err,
+                display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Err,
                                     metadata.size() + signature.size());
                 display.print_message(render_error_line(
                     "Failed to store repository metadata for " + source.base_url + "."));
@@ -3121,7 +3161,7 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
                 return false;
             }
 
-            display.finish_item(&source, source.base_url, FetchLineDisplay::ItemOutcome::Done,
+            display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Done,
                                 metadata.size() + signature.size());
             fetched_bytes.fetch_add(metadata.size() + signature.size());
             report_progress();
@@ -3986,7 +4026,7 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
     g_config_backup.set_new("", weld_sources);
     g_config_backup.apply_new();
 
-    std::print("Syncing Weld repository {} (release {})...\n", weld_base_url, upd.weld_repository);
+    std::print("Syncing repository {} (variant {})...\n", weld_base_url, upd.weld_repository);
     if (!sync_weld_metadata()) {
         log_error("failed to synchronize the new Weld repository; aborting the upgrade.");
         g_config_backup.restore_orig();
@@ -4040,7 +4080,7 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
             g_config_backup.restore_orig();
             return;
         }
-        WeldSyncStatus status("Refreshing APT Repositories");
+        WeldSyncStatus status("Syncing Repositories");
         if (!ListUpdate(status, *src_list)) {
             _error->DumpErrors();
             log_error("failed to refresh the package indexes for the new release; aborting the upgrade.");
@@ -4440,17 +4480,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             apt_write.reset();
             err_write.reset();
 
-            std::string sandbox_verb = "Installing";
-            if (action == "remove") {
-                sandbox_verb = "Removing";
-            } else if (action == "purge") {
-                sandbox_verb = "Purging";
-            } else if (action == "upgrade" || action == "dist-upgrade") {
-                sandbox_verb = "Upgrading";
-            } else if (g_force_reinstall) {
-                sandbox_verb = "Reinstalling";
-            }
-            CompactSpinner sandbox_spin(sandbox_verb + " on Separate Environment", " ... ", true);
+            CompactSpinner sandbox_spin("Testing in a separate environment", " ... ", true);
 
             std::atomic<int> apt_percent(-1);
             std::string child_stderr_output;
@@ -4509,7 +4539,16 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             reader_thread.join();
             stderr_reader.join();
 
-            manage_sandbox("delete");
+            if (waited && WIFEXITED(status) && WEXITSTATUS(status) == 0 && g_on_reboot) {
+                if (!manage_sandbox("merge")) {
+                    sandbox_spin.finish(false);
+                    g_config_backup.restore_orig();
+                    std::print("\n\033[1;31mE:\033[0m Sandbox merge failed.\n");
+                    return;
+                }
+            } else {
+                manage_sandbox("delete");
+            }
 
             if (!waited) {
                 sandbox_spin.finish(false);
@@ -4530,6 +4569,13 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             }
 
             sandbox_spin.finish(true);
+            if (g_on_reboot) {
+                const bool use_color = isatty(STDOUT_FILENO) == 1;
+                const char* note_prefix = use_color ? "\033[1mN:\033[0m " : "N: ";
+                std::print("{}The transaction was applied to the sandbox and will be merged "
+                          "into the host on the next reboot.\n", note_prefix);
+                return;
+            }
         } else {
             std::print("\033[1;31mE:\033[0m Unable to fork process for sandbox verification.\n");
             return;
@@ -4618,7 +4664,18 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
     if (host_pid > 0) {
         host_write.reset();
         host_err_write.reset();
-        apply_spin = std::make_unique<CompactSpinner>("Applying", " .... ", true);
+        std::string host_verb = "Installing";
+        if (action == "remove") {
+            host_verb = "Removing";
+        } else if (action == "purge") {
+            host_verb = "Purging";
+        } else if (action == "upgrade" || action == "dist-upgrade") {
+            host_verb = "Upgrading";
+        } else if (g_force_reinstall) {
+            host_verb = "Reinstalling";
+        }
+        apply_spin = std::make_unique<CompactSpinner>(host_verb + " in the Host Environment",
+                                                       " .... ", true);
 
         std::atomic<int> host_percent(-1);
         std::string host_stderr_output;
@@ -5420,6 +5477,7 @@ struct CliOptions {
     bool version = false;
     bool debug_acquire = false;
     bool apply_host = false;
+    bool on_reboot = false;
     bool assume_yes = false;
     bool reinstall = false;
     bool simulate = false;
@@ -5431,12 +5489,13 @@ struct CliAlias {
     std::string_view member;
 };
 
-constexpr std::array<CliAlias, 11> kCliAliases{{
+constexpr std::array<CliAlias, 12> kCliAliases{{
     {"-h", "help"},
     {"-v", "version"},
     {"--v", "version"},
     {"--vb", "debug_acquire"},
     {"-now", "apply_host"},
+    {"-on-reboot", "on_reboot"},
     {"-y", "assume_yes"},
     {"--yes", "assume_yes"},
     {"-s", "simulate"},
@@ -5589,7 +5648,12 @@ int main(int argc, char** argv) {
     g_assume_yes = cli_options.assume_yes;
     g_force_reinstall = cli_options.reinstall;
     g_simulate_mode = cli_options.simulate;
+    g_on_reboot = cli_options.on_reboot;
     bool apply_host = cli_options.apply_host;
+    if (apply_host && g_on_reboot) {
+        log_error("the -now and -on-reboot options cannot be used together.");
+        return 1;
+    }
     int search_page = cli_options.search_page;
 
     if (command.empty()) {
@@ -5669,7 +5733,7 @@ int main(int argc, char** argv) {
             pkgCacheFile cache_file;
             pkgSourceList* src_list = cache_file.GetSourceList();
             if (src_list != nullptr) {
-                WeldSyncStatus status("Syncing APT Repositories");
+                WeldSyncStatus status("Syncing Repositories");
                 _error->PushToStack();
                 apt_ok = ListUpdate(status, *src_list);
                 apt_bytes = status.fetched_bytes();
