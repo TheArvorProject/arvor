@@ -1,4 +1,5 @@
-<img width="4096" height="4096" alt="426" src="https://github.com/user-attachments/assets/3625b2f0-b675-4193-a9a6-619eefdb30c6" />
+<img width="4096" height="4096" alt="565" src="https://github.com/user-attachments/assets/cb7bf42d-7869-4055-ab70-5f318c9828ae" />
+
 
 
 ## Arvor Linux is an atomic, mutable Linux distribution based on Debian made by The Arvor Project
@@ -7,7 +8,7 @@
 
 ### nsm 
 
-nsm is the tool responsible for LVM Thin snapshots,made in C and with integration with weld.
+nsm is the tool responsible for LVM Thin Snapshots, made in C and with integration with weld.
 
 ### Weld
 
@@ -25,6 +26,7 @@ NFLXS is a container manager that uses the Docker API, without relying on insecu
 CPU: Any processor with 2 cores (not tested with 1 core)
 RAM: 2 GB ((Not tested with less RAM)
 GPU: any.
+HD/SSD: 36 GB 
 
 ### ARM
 **To be created**
