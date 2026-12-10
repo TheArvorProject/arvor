@@ -1,6 +1,5 @@
 // The Arvor Project, 2026.
 // Maintainer: Hludwig Grunwil (@hludwig-grunwil) Note: Compile it with GCC 16 or an compiler which supports C++26.
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -34,6 +33,7 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -291,6 +291,413 @@ private:
 
 }
 
+namespace lang {
+
+constexpr std::string_view kLanguagesDir = "/etc/weld/languages";
+constexpr std::uint64_t kMaxLanguageFile = 4ULL * 1024 * 1024;
+
+struct SvHash {
+    using is_transparent = void;
+    std::size_t operator()(std::string_view s) const noexcept {
+        return std::hash<std::string_view>{}(s);
+    }
+};
+struct SvEq {
+    using is_transparent = void;
+    bool operator()(std::string_view a, std::string_view b) const noexcept { return a == b; }
+};
+using MessageMap = std::unordered_map<std::string, std::string, SvHash, SvEq>;
+
+struct JsonValue {
+    enum class Kind { Null, Bool, Number, String, Array, Object };
+    Kind kind = Kind::Null;
+    bool boolean = false;
+    std::string text;
+    std::vector<JsonValue> items;
+    std::vector<std::pair<std::string, JsonValue>> fields;
+};
+
+class JsonParser {
+public:
+    explicit JsonParser(std::string_view data) : data_(data) {}
+    bool parse(JsonValue& out) {
+        if (!value(out)) return false;
+        skip_ws();
+        return pos_ == data_.size();
+    }
+private:
+    std::string_view data_;
+    std::size_t pos_ = 0;
+    int depth_ = 0;
+
+    void skip_ws() {
+        while (pos_ < data_.size()) {
+            char c = data_[pos_];
+            if (c == ' ' || c == '\t' || c == '\n' || c == '\r') ++pos_;
+            else break;
+        }
+    }
+    bool eat(char c) {
+        if (pos_ < data_.size() && data_[pos_] == c) {
+            ++pos_;
+            return true;
+        }
+        return false;
+    }
+    bool word(std::string_view w) {
+        if (data_.substr(pos_, w.size()) == w) {
+            pos_ += w.size();
+            return true;
+        }
+        return false;
+    }
+    bool value(JsonValue& out) {
+        if (depth_ > 24) return false;
+        skip_ws();
+        if (pos_ >= data_.size()) return false;
+        char c = data_[pos_];
+        if (c == '{') return object(out);
+        if (c == '[') return array(out);
+        if (c == '"') return string_value(out);
+        if (word("true")) { out = {}; out.kind = JsonValue::Kind::Bool; out.boolean = true; return true; }
+        if (word("false")) { out = {}; out.kind = JsonValue::Kind::Bool; return true; }
+        if (word("null")) { out = {}; out.kind = JsonValue::Kind::Null; return true; }
+        return number(out);
+    }
+    bool object(JsonValue& out) {
+        if (!eat('{')) return false;
+        ++depth_;
+        out = {};
+        out.kind = JsonValue::Kind::Object;
+        bool ok = false;
+        if (eat('}')) {
+            ok = true;
+        } else {
+            while (true) {
+                skip_ws();
+                JsonValue key;
+                if (!string_value(key)) break;
+                skip_ws();
+                if (!eat(':')) break;
+                JsonValue val;
+                if (!value(val)) break;
+                out.fields.emplace_back(key.text, std::move(val));
+                skip_ws();
+                if (eat(',')) continue;
+                ok = eat('}');
+                break;
+            }
+        }
+        --depth_;
+        return ok;
+    }
+    bool array(JsonValue& out) {
+        if (!eat('[')) return false;
+        ++depth_;
+        out = {};
+        out.kind = JsonValue::Kind::Array;
+        bool ok = false;
+        if (eat(']')) {
+            ok = true;
+        } else {
+            while (true) {
+                JsonValue val;
+                if (!value(val)) break;
+                out.items.push_back(std::move(val));
+                skip_ws();
+                if (eat(',')) continue;
+                ok = eat(']');
+                break;
+            }
+        }
+        --depth_;
+        return ok;
+    }
+    bool string_value(JsonValue& out) {
+        if (!eat('"')) return false;
+        out = {};
+        out.kind = JsonValue::Kind::String;
+        std::string& s = out.text;
+        while (pos_ < data_.size()) {
+            char c = data_[pos_];
+            if (c == '"') {
+                ++pos_;
+                return true;
+            }
+            if (static_cast<unsigned char>(c) < 0x20) return false;
+            if (c != '\\') {
+                s.push_back(c);
+                ++pos_;
+                continue;
+            }
+            ++pos_;
+            if (pos_ >= data_.size()) return false;
+            char e = data_[pos_++];
+            switch (e) {
+                case '"': s.push_back('"'); break;
+                case '\\': s.push_back('\\'); break;
+                case '/': s.push_back('/'); break;
+                case 'b': s.push_back('\b'); break;
+                case 'f': s.push_back('\f'); break;
+                case 'n': s.push_back('\n'); break;
+                case 'r': s.push_back('\r'); break;
+                case 't': s.push_back('\t'); break;
+                case 'u': {
+                    std::uint32_t cp = 0;
+                    if (!hex4(cp)) return false;
+                    if (cp >= 0xD800 && cp <= 0xDBFF) {
+                        if (pos_ + 1 >= data_.size() || data_[pos_] != '\\' || data_[pos_ + 1] != 'u') return false;
+                        pos_ += 2;
+                        std::uint32_t low = 0;
+                        if (!hex4(low)) return false;
+                        if (low < 0xDC00 || low > 0xDFFF) return false;
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+                    } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
+                        return false;
+                    }
+                    append_utf8(s, cp);
+                    break;
+                }
+                default:
+                    return false;
+            }
+        }
+        return false;
+    }
+    bool number(JsonValue& out) {
+        const std::size_t start = pos_;
+        eat('-');
+        const std::size_t int_begin = pos_;
+        while (pos_ < data_.size() && std::isdigit(static_cast<unsigned char>(data_[pos_]))) ++pos_;
+        if (pos_ == int_begin) return false;
+        if (eat('.')) {
+            const std::size_t frac_begin = pos_;
+            while (pos_ < data_.size() && std::isdigit(static_cast<unsigned char>(data_[pos_]))) ++pos_;
+            if (pos_ == frac_begin) return false;
+        }
+        if (eat('e') || eat('E')) {
+            eat('+');
+            eat('-');
+            const std::size_t exp_begin = pos_;
+            while (pos_ < data_.size() && std::isdigit(static_cast<unsigned char>(data_[pos_]))) ++pos_;
+            if (pos_ == exp_begin) return false;
+        }
+        out = {};
+        out.kind = JsonValue::Kind::Number;
+        out.text = std::string{data_.substr(start, pos_ - start)};
+        return true;
+    }
+    bool hex4(std::uint32_t& out) {
+        if (pos_ + 4 > data_.size()) return false;
+        std::uint32_t v = 0;
+        for (std::size_t i = 0; i < 4; ++i) {
+            char c = data_[pos_++];
+            v <<= 4;
+            if (c >= '0' && c <= '9') v += static_cast<std::uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') v += static_cast<std::uint32_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') v += static_cast<std::uint32_t>(c - 'A' + 10);
+            else return false;
+        }
+        out = v;
+        return true;
+    }
+    static void append_utf8(std::string& s, std::uint32_t cp) {
+        if (cp < 0x80) {
+            s.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            s.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            s.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            s.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            s.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            s.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            s.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+};
+
+const JsonValue* find_field(const JsonValue& obj, std::string_view name) {
+    if (obj.kind != JsonValue::Kind::Object) return nullptr;
+    for (const auto& field : obj.fields) {
+        if (field.first == name) return &field.second;
+    }
+    return nullptr;
+}
+
+std::string ascii_lower(std::string_view s) {
+    std::string r;
+    r.reserve(s.size());
+    for (char c : s) {
+        r.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    return r;
+}
+
+std::vector<std::string> locale_candidates(std::string_view raw) {
+    std::string s{raw};
+    if (auto at = s.find('@'); at != std::string::npos) s.resize(at);
+    std::string low = ascii_lower(s);
+    std::vector<std::string> out;
+    if (low.empty()) return out;
+    out.push_back(low);
+    std::string base = low;
+    if (auto dot = base.find('.'); dot != std::string::npos) base.resize(dot);
+    if (base != low) out.push_back(base);
+    std::string only = base;
+    if (auto us = only.find('_'); us != std::string::npos) only.resize(us);
+    if (only != base) out.push_back(only);
+    return out;
+}
+
+std::string locale_from_env() {
+    for (const char* var : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
+        const char* v = std::getenv(var);
+        if (v == nullptr) continue;
+        std::string s{v};
+        auto start = s.find_first_not_of(" \t");
+        if (start == std::string::npos) continue;
+        auto end = s.find_last_not_of(" \t");
+        s = s.substr(start, end - start + 1);
+        std::string low = ascii_lower(s);
+        if (low == "c" || low == "posix" || low.starts_with("c.") || low.starts_with("posix.")) return {};
+        return s;
+    }
+    return {};
+}
+
+struct LanguageCatalog {
+    std::string name;
+    MessageMap messages;
+    std::set<std::string> matches;
+};
+
+bool read_language_file(const std::string& path, std::string& content) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    in.seekg(0, std::ios::end);
+    std::streamoff size = in.tellg();
+    if (size < 0 || static_cast<std::uint64_t>(size) > kMaxLanguageFile) return false;
+    in.seekg(0, std::ios::beg);
+    content.resize(static_cast<std::size_t>(size));
+    if (size > 0) in.read(content.data(), size);
+    return in.good() || in.gcount() == size;
+}
+
+std::size_t count_format_fields(std::string_view fmt) {
+    std::size_t count = 0;
+    int depth = 0;
+    for (std::size_t i = 0; i < fmt.size(); ++i) {
+        char c = fmt[i];
+        if (c == '{') {
+            if (i + 1 < fmt.size() && fmt[i + 1] == '{') { ++i; continue; }
+            if (depth == 0) ++count;
+            ++depth;
+        } else if (c == '}') {
+            if (i + 1 < fmt.size() && fmt[i + 1] == '}') { ++i; continue; }
+            if (depth > 0) --depth;
+        }
+    }
+    return count;
+}
+
+bool load_language_catalog(const std::string& dir_name, LanguageCatalog& out) {
+    const std::string json_path = std::string{kLanguagesDir} + "/" + dir_name + "/" + dir_name + ".json";
+    std::string content;
+    if (!read_language_file(json_path, content)) return false;
+    JsonValue root;
+    if (!JsonParser{content}.parse(root) || root.kind != JsonValue::Kind::Object) return false;
+    const JsonValue* locales = find_field(root, "locales");
+    if (locales == nullptr || locales->kind != JsonValue::Kind::Array) return false;
+    for (const JsonValue& item : locales->items) {
+        if (item.kind != JsonValue::Kind::String || item.text.empty()) continue;
+        for (const std::string& cand : locale_candidates(item.text)) out.matches.insert(cand);
+    }
+    if (out.matches.empty()) return false;
+    for (const std::string& cand : locale_candidates(dir_name)) out.matches.insert(cand);
+    out.name = dir_name;
+    const JsonValue* messages = find_field(root, "messages");
+    if (messages != nullptr && messages->kind == JsonValue::Kind::Object) {
+        for (const auto& field : messages->fields) {
+            if (field.second.kind != JsonValue::Kind::String) continue;
+            if (field.first.empty() || field.second.text.empty()) continue;
+            if (count_format_fields(field.first) != count_format_fields(field.second.text)) continue;
+            out.messages.emplace(field.first, field.second.text);
+        }
+    }
+    return true;
+}
+
+MessageMap load_selected_messages() {
+    MessageMap selected;
+    const std::string want = locale_from_env();
+    if (want.empty()) return selected;
+    const std::vector<std::string> request = locale_candidates(want);
+    std::vector<LanguageCatalog> catalogs;
+    DirPtr dir{opendir(std::string{kLanguagesDir}.c_str())};
+    if (dir) {
+        for (struct dirent* entry = readdir(dir.get()); entry != nullptr;
+             entry = readdir(dir.get())) {
+            std::string_view name = entry->d_name;
+            if (name == "." || name == "..") continue;
+            LanguageCatalog catalog;
+            if (load_language_catalog(std::string{name}, catalog)) catalogs.push_back(std::move(catalog));
+        }
+        std::sort(catalogs.begin(), catalogs.end(),
+                  [](const LanguageCatalog& a, const LanguageCatalog& b) { return a.name < b.name; });
+    }
+    for (const std::string& cand : request) {
+        for (LanguageCatalog& catalog : catalogs) {
+            if (catalog.matches.count(cand) != 0) return std::move(catalog.messages);
+        }
+    }
+    return selected;
+}
+
+std::string_view translate(std::string_view key) {
+    static const MessageMap messages = load_selected_messages();
+    auto it = messages.find(key);
+    if (it != messages.end()) return it->second;
+    return key;
+}
+
+}
+
+template <typename... Args>
+void tprint(std::FILE* stream, std::format_string<Args...> fmt, const Args&... args) {
+    const std::string_view key = fmt.get();
+    const std::string_view msg = lang::translate(key);
+    if (msg == key) {
+        std::vprint_nonunicode(stream, key, std::make_format_args(args...));
+        return;
+    }
+    try {
+        std::vprint_nonunicode(stream, msg, std::make_format_args(args...));
+    } catch (const std::format_error&) {
+        std::vprint_nonunicode(stream, key, std::make_format_args(args...));
+    }
+}
+
+template <typename... Args>
+void tprint(std::format_string<Args...> fmt, const Args&... args) {
+    tprint(stdout, fmt, args...);
+}
+
+template <typename... Args>
+std::string tformat(std::format_string<Args...> fmt, const Args&... args) {
+    const std::string_view key = fmt.get();
+    const std::string_view msg = lang::translate(key);
+    if (msg == key) return std::vformat(key, std::make_format_args(args...));
+    try {
+        return std::vformat(msg, std::make_format_args(args...));
+    } catch (const std::format_error&) {
+        return std::vformat(key, std::make_format_args(args...));
+    }
+}
+
 template <typename... Args>
 void safe_log(Args&&... args) {
     std::lock_guard<std::mutex> lock(g_cout_mutex);
@@ -300,17 +707,17 @@ void safe_log(Args&&... args) {
 
 void log_error(std::string_view msg) {
     std::lock_guard<std::mutex> lock(g_cout_mutex);
-    std::print(stderr, "E: {}\n", msg);
+    tprint(stderr, "E: {}\n", lang::translate(msg));
 }
 
 void log_warning(std::string_view msg) {
     std::lock_guard<std::mutex> lock(g_cout_mutex);
-    std::print(stderr, "W: {}\n", msg);
+    tprint(stderr, "W: {}\n", lang::translate(msg));
 }
 
 namespace {
 
-constexpr std::string_view kWeldVersion = "6.3.1";
+constexpr std::string_view kWeldVersion = "6.4.0";
 constexpr std::string_view kSnapLvName = "weld";
 constexpr std::string_view kTreeRoot = "/nsm/weld/root";
 constexpr std::string_view kNfTreeBin = "/usr/bin/nsm";
@@ -376,7 +783,7 @@ std::string weld_arch() {
 }
 
 std::string weld_version_str() {
-    return std::format("Weld {} ({})", kWeldVersion, weld_arch());
+    return tformat("Weld {} ({})", kWeldVersion, weld_arch());
 }
 
 std::string trim(std::string_view s) {
@@ -412,14 +819,14 @@ std::string hex_encode(std::span<const unsigned char> data) {
 }
 
 std::string format_bytes(std::uint64_t bytes) {
-    if (bytes < 1024) return std::format("{} B", bytes);
+    if (bytes < 1024) return tformat("{} B", bytes);
     if (bytes < 1024ULL * 1024) {
-        return std::format("{:.2f} KB", static_cast<double>(bytes) / 1024.0);
+        return tformat("{:.2f} KB", static_cast<double>(bytes) / 1024.0);
     }
     if (bytes < 1024ULL * 1024 * 1024) {
-        return std::format("{:.2f} MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
+        return tformat("{:.2f} MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
     }
-    return std::format("{:.2f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
+    return tformat("{:.2f} GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
 }
 
 std::string strip_inline_comment(std::string_view line) {
@@ -769,7 +1176,7 @@ std::vector<MinisignPublicKey> load_trusted_minisign_keys() {
          entry = readdir(dir.get())) {
         std::string_view name = entry->d_name;
         if (name.size() < 5 || !name.ends_with(".pub")) continue;
-        std::string path = std::format("{}/{}", g_weld_trusted_keys_dir, name);
+        std::string path = tformat("{}/{}", g_weld_trusted_keys_dir, name);
         std::ifstream in(path);
         if (!in) continue;
         std::stringstream buf;
@@ -785,12 +1192,12 @@ std::expected<std::string, std::string>
 verify_repo_metadata_signature(const std::string& metadata, const std::string& sig_content) {
     MinisignSignature sig;
     if (!parse_minisign_sig_file(sig_content, sig)) {
-        return std::unexpected(std::string{"minisign signature is malformed"});
+        return std::unexpected(std::string{lang::translate("minisign signature is malformed")});
     }
     std::vector<MinisignPublicKey> keys = load_trusted_minisign_keys();
     if (keys.empty()) {
         return std::unexpected(
-            std::format("no trusted minisign keys installed in {}", g_weld_trusted_keys_dir));
+            tformat("no trusted minisign keys installed in {}", g_weld_trusted_keys_dir));
     }
     bool key_seen = false;
     for (const auto& key : keys) {
@@ -801,11 +1208,11 @@ verify_repo_metadata_signature(const std::string& metadata, const std::string& s
         }
     }
     if (!key_seen) {
-        return std::unexpected(std::format(
+        return std::unexpected(tformat(
             "no trusted key matches the signature key id {}",
             hex_encode(std::span<const unsigned char>{sig.key_id})));
     }
-    return std::unexpected(std::string{"signature verification failed for matched trusted key"});
+    return std::unexpected(std::string{lang::translate("signature verification failed for matched trusted key")});
 }
 
 std::string calculate_sha256(const std::string& file_path) {
@@ -901,7 +1308,7 @@ void exec_abs_argv(const std::vector<char*>& argv_ptrs) {
         execv(binary, argv_ptrs.data());
     } else {
         for (std::string_view dir : {"/usr/bin", "/bin", "/usr/sbin", "/sbin"}) {
-            std::string fullpath = std::format("{}/{}", dir, binary);
+            std::string fullpath = tformat("{}/{}", dir, binary);
             execv(fullpath.c_str(), argv_ptrs.data());
         }
     }
@@ -1065,7 +1472,7 @@ class ChrootSeccompManager {
 public:
     [[nodiscard]] static std::expected<void, std::string> apply_filter() {
         if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) {
-            return std::unexpected(std::format("failed to set PR_SET_NO_NEW_PRIVS: {}",
+            return std::unexpected(tformat("failed to set PR_SET_NO_NEW_PRIVS: {}",
                                                std::strerror(errno)));
         }
         std::vector<sock_filter> filter;
@@ -1493,13 +1900,13 @@ public:
         filter.push_back(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)));
 
         if (filter.size() > BPF_MAXINSNS) {
-            return std::unexpected(std::string{"seccomp filter exceeds the kernel instruction limit"});
+            return std::unexpected(std::string{lang::translate("seccomp filter exceeds the kernel instruction limit")});
         }
         struct sock_fprog prog;
         prog.len = static_cast<unsigned short>(filter.size());
         prog.filter = filter.data();
         if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog) != 0) {
-            return std::unexpected(std::format("failed to load SECCOMP filter: {}",
+            return std::unexpected(tformat("failed to load SECCOMP filter: {}",
                                                std::strerror(errno)));
         }
         return {};
@@ -1613,37 +2020,37 @@ void show_help() {
     constexpr std::string_view kDim = "\033[2m";
     constexpr std::string_view kReset = "\033[0m";
 
-    std::print("{}{}{}\n", kTitle, weld_version_str(), kReset);
-    std::print("Usage: weld <command> [packages] [options]\n\n");
+    tprint("{}{}{}\n", kTitle, weld_version_str(), kReset);
+    tprint("Usage: weld <command> [packages] [options]\n\n");
 
-    std::print("{}Transaction Commands:{}\n", kHdr, kReset);
-    std::print("  {}install{}       <pkgs...>   Install packages or local .deb archives\n", kTx, kReset);
-    std::print("  {}reinstall{}     <pkgs...>   Reinstall packages even if already at the same version\n", kTx, kReset);
-    std::print("  {}remove{}        <pkgs...>   Remove packages from the system\n", kTx, kReset);
-    std::print("  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n", kTx, kReset);
-    std::print("  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n", kTx, kReset);
-    std::print("  {}dist-upgrade{}              Perform a full system release upgrade\n", kTx, kReset);
-    std::print("  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n", kTx, kReset);
+    tprint("{}Transaction Commands:{}\n", kHdr, kReset);
+    tprint("  {}install{}       <pkgs...>   Install packages or local .deb archives\n", kTx, kReset);
+    tprint("  {}reinstall{}     <pkgs...>   Reinstall packages even if already at the same version\n", kTx, kReset);
+    tprint("  {}remove{}        <pkgs...>   Remove packages from the system\n", kTx, kReset);
+    tprint("  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n", kTx, kReset);
+    tprint("  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n", kTx, kReset);
+    tprint("  {}dist-upgrade{}              Perform a full system release upgrade\n", kTx, kReset);
+    tprint("  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n", kTx, kReset);
 
-    std::print("{}Query Commands:{}\n", kHdr, kReset);
-    std::print("  {}search{}        <term>      Search the package index (supports -p <page>)\n", kQx, kReset);
-    std::print("  {}info{}          <pkg>       Show package origin, version and SHA256\n", kQx, kReset);
-    std::print("  {}why{}           <pkg>       Show why a package is installed (reverse dependencies)\n", kQx, kReset);
-    std::print("  {}depends{}       <pkg>       List a package's direct dependencies\n", kQx, kReset);
-    std::print("  {}list{}                      List all installed packages\n\n", kQx, kReset);
+    tprint("{}Query Commands:{}\n", kHdr, kReset);
+    tprint("  {}search{}        <term>      Search the package index (supports -p <page>)\n", kQx, kReset);
+    tprint("  {}info{}          <pkg>       Show package origin, version and SHA256\n", kQx, kReset);
+    tprint("  {}why{}           <pkg>       Show why a package is installed (reverse dependencies)\n", kQx, kReset);
+    tprint("  {}depends{}       <pkg>       List a package's direct dependencies\n", kQx, kReset);
+    tprint("  {}list{}                      List all installed packages\n\n", kQx, kReset);
 
-    std::print("{}Maintenance Commands:{}\n", kHdr, kReset);
-    std::print("  {}sync{}                      Refresh repository metadata (APT + Weld)\n", kMx, kReset);
-    std::print("  {}clean{}                     Clear the APT and Weld package caches\n", kMx, kReset);
-    std::print("  {}autoclean{}                 Remove obsolete packages from the APT and Weld caches\n\n", kMx, kReset);
+    tprint("{}Maintenance Commands:{}\n", kHdr, kReset);
+    tprint("  {}sync{}                      Refresh repository metadata (APT + Weld)\n", kMx, kReset);
+    tprint("  {}clean{}                     Clear the APT and Weld package caches\n", kMx, kReset);
+    tprint("  {}autoclean{}                 Remove obsolete packages from the APT and Weld caches\n\n", kMx, kReset);
 
-    std::print("{}Options:{}\n", kHdr, kReset);
-    std::print("  {}-now{}                      Skip sandbox verification and apply directly to the host\n", kDim, kReset);
-    std::print("  {}-on-reboot{}                Run in the sandbox and merge the changes into the host on the next reboot\n", kDim, kReset);
-    std::print("  {}-s{}                        Show what would be done without changing anything\n", kDim, kReset);
-    std::print("  {}-y{}                        Assume yes to all confirmation prompts\n", kDim, kReset);
-    std::print("  {}-h{}                        Show this help message\n", kDim, kReset);
-    std::print("  {}-v{}                        Show the Weld version\n", kDim, kReset);
+    tprint("{}Options:{}\n", kHdr, kReset);
+    tprint("  {}-now{}                      Skip sandbox verification and apply directly to the host\n", kDim, kReset);
+    tprint("  {}-on-reboot{}                Run in the sandbox and merge the changes into the host on the next reboot\n", kDim, kReset);
+    tprint("  {}-s{}                        Show what would be done without changing anything\n", kDim, kReset);
+    tprint("  {}-y{}                        Assume yes to all confirmation prompts\n", kDim, kReset);
+    tprint("  {}-h{}                        Show this help message\n", kDim, kReset);
+    tprint("  {}-v{}                        Show the Weld version\n", kDim, kReset);
 }
 
 std::string get_root_device() {
@@ -1750,7 +2157,7 @@ void remove_sandbox_snapshot(const std::string& snap_dev) {
     if (access(snap_dev.c_str(), F_OK) != 0) return;
     exec_argv_devnull_out_checked({"udevadm", "settle"});
     if (exec_argv_devnull_out_checked({"lvremove", "-f", snap_dev}) != 0) {
-        log_warning(std::format(
+        log_warning(tformat(
             "could not remove sandbox snapshot {}. remove it manually with: lvremove -f {}",
             snap_dev, snap_dev));
     }
@@ -1798,7 +2205,7 @@ bool check_system_memory(std::size_t min_mb) {
         iss >> kb;
         unsigned long mb = kb / 1024;
         if (mb < min_mb) {
-            log_warning(std::format("insufficient system memory. available: {} MB, minimum required: {} MB.", mb, min_mb));
+            log_warning(tformat("insufficient system memory. available: {} MB, minimum required: {} MB.", mb, min_mb));
             log_warning("transaction aborted to prevent system instability.");
             return false;
         }
@@ -1851,7 +2258,7 @@ bool manage_sandbox(std::string_view action) {
     const std::string snap_lv_name{kSnapLvName};
     std::string snap_dev = vg_name.empty()
         ? std::string{}
-        : std::format("/dev/{}/{}", vg_name, snap_lv_name);
+        : tformat("/dev/{}/{}", vg_name, snap_lv_name);
     g_cached_snap_dev = snap_dev;
 
     if (action == "merge") {
@@ -1861,11 +2268,11 @@ bool manage_sandbox(std::string_view action) {
             return false;
         }
         if (access(snap_dev.c_str(), F_OK) != 0) {
-            log_error(std::format("sandbox snapshot {} was not found.", snap_dev));
+            log_error(tformat("sandbox snapshot {} was not found.", snap_dev));
             return false;
         }
         if (exec_argv_devnull_out_checked({"lvconvert", "--merge", snap_dev}) != 0) {
-            log_error(std::format("failed to schedule the merge of the sandbox snapshot {}.", snap_dev));
+            log_error(tformat("failed to schedule the merge of the sandbox snapshot {}.", snap_dev));
             return false;
         }
         g_sandbox_active.store(false);
@@ -1910,7 +2317,7 @@ bool manage_sandbox(std::string_view action) {
             log_warning("falling back to thick snapshot. free VG space will be consumed.");
             double free_gb = get_vg_free_gb(vg_name);
             if (free_gb < 1.0) {
-                log_error(std::format(
+                log_error(tformat(
                     "insufficient free space in volume group: 1 GB required, {:.2f} GB available.", free_gb));
                 return false;
             }
@@ -1921,7 +2328,7 @@ bool manage_sandbox(std::string_view action) {
             rc = exec_argv_devnull_out_checked({"lvcreate", "-L", snap_size, "-s", "--name", snap_lv_name, root_dev});
         }
         if (rc != 0) {
-            log_error(std::format("LVM snapshot of {} failed (exit code {}).", root_dev, rc));
+            log_error(tformat("LVM snapshot of {} failed (exit code {}).", root_dev, rc));
             return false;
         }
 
@@ -1938,7 +2345,7 @@ bool manage_sandbox(std::string_view action) {
             usleep(100000);
         }
         if (!dev_ready) {
-            log_error(std::format("snapshot device {} did not become available in time.", snap_dev));
+            log_error(tformat("snapshot device {} did not become available in time.", snap_dev));
             exec_argv_devnull_out_checked({"lvremove", "-f", snap_dev});
             return false;
         }
@@ -1964,14 +2371,14 @@ bool manage_sandbox(std::string_view action) {
             mount_rc = exec_argv_devnull_out_checked({"mount", snap_dev, g_tree_root});
         }
         if (mount_rc != 0) {
-            log_error(std::format("unable to mount snapshot at {} (exit code {}).", g_tree_root, mount_rc));
+            log_error(tformat("unable to mount snapshot at {} (exit code {}).", g_tree_root, mount_rc));
             exec_argv_devnull_out_checked({"lvremove", "-f", snap_dev});
             return false;
         }
 
         struct stat st{};
         if (stat(g_tree_root.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) {
-            log_error(std::format("sandbox root {} was not created.", g_tree_root));
+            log_error(tformat("sandbox root {} was not created.", g_tree_root));
             return false;
         }
         exec_argv_devnull_out_checked({"mkdir", "-p", g_tree_root + "/tmp"});
@@ -2005,7 +2412,7 @@ DpkgLockHolder find_dpkg_db_lock_holder() {
         holder.busy = true;
         holder.pid = fl.l_pid;
         std::string comm;
-        if (holder.pid > 0 && read_text_file(std::format("/proc/{}/comm", holder.pid), comm)) {
+        if (holder.pid > 0 && read_text_file(tformat("/proc/{}/comm", holder.pid), comm)) {
             holder.name = trim(comm);
         }
     }
@@ -2016,9 +2423,9 @@ bool report_dpkg_db_lock_busy() {
     DpkgLockHolder holder = find_dpkg_db_lock_holder();
     if (!holder.busy) return false;
     std::string who = holder.name.empty() ? std::string{"another process"} : holder.name;
-    if (holder.pid > 0) who += std::format(" (pid {})", holder.pid);
-    log_error(std::format("the dpkg database lock (/var/lib/dpkg/lock) is held by {}.", who));
-    std::print(stderr, "Wait for it to finish, or stop it first (e.g. sudo systemctl stop packagekit).\n");
+    if (holder.pid > 0) who += tformat(" (pid {})", holder.pid);
+    log_error(tformat("the dpkg database lock (/var/lib/dpkg/lock) is held by {}.", who));
+    tprint(stderr, "Wait for it to finish, or stop it first (e.g. sudo systemctl stop packagekit).\n");
     return true;
 }
 
@@ -2031,7 +2438,7 @@ void cleanup_sandbox_on_exit() {
                 : get_vg_name(get_root_device());
             std::string snap_dev = g_cached_snap_dev;
             if (snap_dev.empty() && !vg_name.empty()) {
-                snap_dev = std::format("/dev/{}/{}", vg_name, kSnapLvName);
+                snap_dev = tformat("/dev/{}/{}", vg_name, kSnapLvName);
             }
             remove_sandbox_snapshot(snap_dev);
             g_cached_snap_dev.clear();
@@ -2108,7 +2515,7 @@ void do_rollback(const std::string& prefix) {
     if (!nf_tree_available()) return;
     std::string root_snap = get_latest_snapshot("root-auto-" + prefix);
     if (!root_snap.empty()) {
-        std::print("Rolling back to snapshot: {}\n", root_snap);
+        tprint("Rolling back to snapshot: {}\n", root_snap);
         exec_argv_devnull_out({g_nf_tree_bin, "rollback", root_snap});
     }
 }
@@ -2118,7 +2525,7 @@ std::string render_sync_progress(int percentage, const std::string& label) {
     if (percentage > 100) percentage = 100;
     const int total_width = 60;
     std::string prefix = label + " ";
-    std::string pct = std::format("{}%", percentage);
+    std::string pct = tformat("{}%", percentage);
     while (pct.size() < 4) pct = " " + pct;
     int bar_width = total_width - static_cast<int>(prefix.size()) - static_cast<int>(pct.size()) - 1;
     if (bar_width < 1) bar_width = 1;
@@ -2127,7 +2534,7 @@ std::string render_sync_progress(int percentage, const std::string& label) {
     bar.reserve(static_cast<std::size_t>(bar_width));
     for (int i = 0; i < filled; ++i) bar += '-';
     for (int i = filled; i < bar_width; ++i) bar += ' ';
-    return std::format("\r{}{} {}", prefix, bar, pct);
+    return tformat("\r{}{} {}", prefix, bar, pct);
 }
 
 int terminal_width() {
@@ -2165,31 +2572,31 @@ std::string apt_size_str(double size) {
     static constexpr std::string_view kUnits[] = {"", "k", "M", "G", "T", "P", "E", "Z", "Y"};
     int unit = 0;
     while (unit < 8) {
-        if (size < 100 && unit != 0) return std::format("{:.1f} {}", size, kUnits[unit]);
-        if (size < 10000) return std::format("{:.0f} {}", size, kUnits[unit]);
+        if (size < 100 && unit != 0) return tformat("{:.1f} {}", size, kUnits[unit]);
+        if (size < 10000) return tformat("{:.0f} {}", size, kUnits[unit]);
         size /= 1000.0;
         ++unit;
     }
-    return std::format("{:.1f} {}", size, kUnits[8]);
+    return tformat("{:.1f} {}", size, kUnits[8]);
 }
 
 std::string apt_time_str(std::uint64_t sec) {
     if (sec > 60ull * 60 * 24) {
-        return std::format("{}d {}h {}min {}s", sec / 60 / 60 / 24, (sec / 60 / 60) % 24,
+        return tformat("{}d {}h {}min {}s", sec / 60 / 60 / 24, (sec / 60 / 60) % 24,
                            (sec / 60) % 60, sec % 60);
     }
     if (sec > 60ull * 60) {
-        return std::format("{}h {}min {}s", sec / 60 / 60, (sec / 60) % 60, sec % 60);
+        return tformat("{}h {}min {}s", sec / 60 / 60, (sec / 60) % 60, sec % 60);
     }
     if (sec > 60) {
-        return std::format("{}min {}s", sec / 60, sec % 60);
+        return tformat("{}min {}s", sec / 60, sec % 60);
     }
-    return std::format("{}s", sec);
+    return tformat("{}s", sec);
 }
 
 std::string render_error_line(std::string_view msg) {
-    if (isatty(STDOUT_FILENO) != 1) return std::format("E: {}", msg);
-    return std::format("\033[1;31mE:\033[0m {}", msg);
+    if (isatty(STDOUT_FILENO) != 1) return tformat("E: {}", msg);
+    return tformat("\033[1;31mE:\033[0m {}", msg);
 }
 
 class CompactSpinner {
@@ -2228,13 +2635,13 @@ public:
 
         std::string prefix;
         if (tty_ && keep_frame_) {
-            prefix = std::format("\r{}{}{} ", kFrameColor, current_frame_glyph(), kReset);
+            prefix = tformat("\r{}{}{} ", kFrameColor, current_frame_glyph(), kReset);
         } else if (tty_) {
             prefix = "\r";
         }
         std::string status = ok
-            ? std::format("{}{}{}", kOkColor, "OK", kReset)
-            : std::format("{}{}{}", kErrColor, "FAILED", kReset);
+            ? tformat("{}{}{}", kOkColor, lang::translate("OK"), kReset)
+            : tformat("{}{}{}", kErrColor, lang::translate("FAILED"), kReset);
         std::string line = prefix + label_ + dots_ + status;
         if (tty_) line += "\033[K";
         line += "\n";
@@ -2250,8 +2657,8 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mtx_);
                 if (finished_.load()) break;
-                std::string line = std::format("\r{}{}{} {}", kFrameColor, current_frame_glyph(), kReset, label_);
-                if (percent_ > 0) line += std::format(" {}{}%{}", kPctColor, percent_, kReset);
+                std::string line = tformat("\r{}{}{} {}", kFrameColor, current_frame_glyph(), kReset, label_);
+                if (percent_ > 0) line += tformat(" {}{}%{}", kPctColor, percent_, kReset);
                 std::cout << line << std::flush;
                 ++frame_;
             }
@@ -2289,14 +2696,14 @@ class WeldAcquireStatus final : public pkgAcquireStatus {
     std::string label_;
     int last_shown_ = -1;
 public:
-    WeldAcquireStatus(int fd, bool show_host, std::string label = "packages")
+    WeldAcquireStatus(int fd, bool show_host, std::string label = std::string{lang::translate("packages")})
         : fd_(fd), show_host_(show_host), label_(std::move(label)) {}
     bool MediaChange(std::string, std::string) override { return false; }
     bool Pulse(pkgAcquire* owner) override {
         pkgAcquireStatus::Pulse(owner);
         int pct = static_cast<int>(Percent);
         if (fd_ >= 0) {
-            std::string line = std::format("dlstatus:0:{}:Downloading\n", Percent);
+            std::string line = tformat("dlstatus:0:{}:Downloading\n", Percent);
             ssize_t written = write(fd_, line.c_str(), line.size());
             (void)written;
         } else if (show_host_ && pct != last_shown_) {
@@ -2470,25 +2877,25 @@ private:
         std::string trimmed = truncate_desc(desc);
         std::string size_part;
         if (size > 0) {
-            size_part = std::format(" [{}B]", apt_size_str(static_cast<double>(size)));
+            size_part = tformat(" [{}B]", apt_size_str(static_cast<double>(size)));
         }
-        if (!tty_) return std::format("Fetching: {}{}", trimmed, size_part);
-        return std::format("\033[1;36mFetching:\033[0m {}\033[2m{}\033[0m", trimmed, size_part);
+        if (!tty_) return tformat("Fetching: {}{}", trimmed, size_part);
+        return tformat("\033[1;36mFetching:\033[0m {}\033[2m{}\033[0m", trimmed, size_part);
     }
 
     std::string outcome_text(ItemOutcome outcome) const {
         if (!tty_) {
             switch (outcome) {
-                case ItemOutcome::Done: return "Done";
-                case ItemOutcome::Hit: return "Hit";
-                case ItemOutcome::Err: return "Err";
+                case ItemOutcome::Done: return std::string{lang::translate("Done")};
+                case ItemOutcome::Hit: return std::string{lang::translate("Hit")};
+                case ItemOutcome::Err: return std::string{lang::translate("Err")};
             }
             return {};
         }
         switch (outcome) {
-            case ItemOutcome::Done: return "\033[1;32mDone\033[0m";
-            case ItemOutcome::Hit: return "\033[1;34mHit\033[0m";
-            case ItemOutcome::Err: return "\033[1;31mErr\033[0m";
+            case ItemOutcome::Done: return "\033[1;32m" + std::string{lang::translate("Done")} + "\033[0m";
+            case ItemOutcome::Hit: return "\033[1;34m" + std::string{lang::translate("Hit")} + "\033[0m";
+            case ItemOutcome::Err: return "\033[1;31m" + std::string{lang::translate("Err")} + "\033[0m";
         }
         return {};
     }
@@ -2553,12 +2960,12 @@ bool register_local_debs(pkgSourceList* src_list, const std::vector<std::string>
         if (!t.ends_with(".deb")) continue;
         std::string pkg_name = local_deb_package_name(t);
         if (pkg_name.empty()) {
-            if (!quiet) log_error(std::format("could not determine package name for {}", t));
+            if (!quiet) log_error(tformat("could not determine package name for {}", t));
             _error->DumpErrors();
             return false;
         }
         if (!src_list->AddVolatileFile(t)) {
-            if (!quiet) log_error(std::format("failed to register local package {}", t));
+            if (!quiet) log_error(tformat("failed to register local package {}", t));
             _error->DumpErrors();
             return false;
         }
@@ -2607,7 +3014,7 @@ bool run_libapt_transaction(const std::string& action, const std::vector<std::st
             }
             pkgCache::PkgIterator pkg = cache->FindPkg(pkg_name);
             if (pkg.end()) {
-                if (!quiet) log_error(std::format("package {} not found", pkg_name));
+                if (!quiet) log_error(tformat("package {} not found", pkg_name));
                 return false;
             }
             if (is_spec && spec.has_version()) {
@@ -2620,7 +3027,7 @@ bool run_libapt_transaction(const std::string& action, const std::vector<std::st
                     }
                 }
                 if (!matched) {
-                    if (!quiet) log_error(std::format("version {} is not available for package {}",
+                    if (!quiet) log_error(tformat("version {} is not available for package {}",
                                                       spec.version, spec.name));
                     return false;
                 }
@@ -2634,7 +3041,7 @@ bool run_libapt_transaction(const std::string& action, const std::vector<std::st
             } else if (g_force_reinstall && pkg->CurrentVer != 0) {
                 dep_cache->SetReInstall(pkg, true);
             } else {
-                if (!quiet) log_error(std::format("unable to mark {} for installation", pkg_name));
+                if (!quiet) log_error(tformat("unable to mark {} for installation", pkg_name));
                 _error->DumpErrors();
                 return false;
             }
@@ -2662,7 +3069,7 @@ bool run_libapt_transaction(const std::string& action, const std::vector<std::st
             return false;
         }
     } else {
-        if (!quiet) log_error(std::format("unknown transaction: {}", action));
+        if (!quiet) log_error(tformat("unknown transaction: {}", action));
         return false;
     }
 
@@ -2690,9 +3097,9 @@ bool run_libapt_transaction(const std::string& action, const std::vector<std::st
         unsigned long long need = fetcher.FetchNeeded();
         if (need > 0) {
             if (need < 1024ULL * 1024) {
-                std::print("Downloading packages ({} KB)...\n", need / 1024);
+                tprint("Downloading packages ({} KB)...\n", need / 1024);
             } else {
-                std::print("Downloading packages ({} MB)...\n", need / 1024 / 1024);
+                tprint("Downloading packages ({} MB)...\n", need / 1024 / 1024);
             }
         }
     }
@@ -2864,11 +3271,11 @@ bool parse_weld_repo_metadata_wrpl(const std::string& text, WeldRepoMetadata& me
                 return true;
             }
             if (pending_pkg.sha256.empty()) {
-                error_out = std::format("package group '{}' missing required field: sha256", pending_pkg_name);
+                error_out = tformat("package group '{}' missing required field: sha256", pending_pkg_name);
                 return false;
             }
             if (pending_pkg.deb.empty()) {
-                error_out = std::format("package group '{}' missing required field: deb", pending_pkg_name);
+                error_out = tformat("package group '{}' missing required field: deb", pending_pkg_name);
                 return false;
             }
             metadata.packages[pending_pkg_name] = {pending_pkg.deb, pending_pkg.sha256};
@@ -2913,7 +3320,7 @@ bool parse_weld_repo_metadata_wrpl(const std::string& text, WeldRepoMetadata& me
                 return false;
             }
             if (group_name.size() > 256 || group_name.find("..") != std::string::npos) {
-                error_out = std::format("invalid group name '{}'", group_name);
+                error_out = tformat("invalid group name '{}'", group_name);
                 return false;
             }
             in_group = true;
@@ -2988,7 +3395,7 @@ void curl_apply_common_security(CURL* curl) {
 }
 
 void curl_apply_user_agent(CURL* curl, const std::string& user_agent) {
-    const std::string ua = user_agent.empty() ? std::format("Weld/{}", kWeldVersion) : user_agent;
+    const std::string ua = user_agent.empty() ? tformat("Weld/{}", kWeldVersion) : user_agent;
     curl_easy_setopt(curl, CURLOPT_USERAGENT, ua.c_str());
 }
 
@@ -3087,12 +3494,12 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
 
     std::vector<MinisignPublicKey> trusted_keys = load_trusted_minisign_keys();
     if (trusted_keys.empty()) {
-        log_error(std::format("no trusted minisign keys found in {}", g_weld_trusted_keys_dir));
+        log_error(tformat("no trusted minisign keys found in {}", g_weld_trusted_keys_dir));
         log_error("to enable Weld repositories, install a valid '*.pub' keyring and run 'weld sync' again.");
         return false;
     }
 
-    FetchLineDisplay display("Syncing Repositories");
+    FetchLineDisplay display(std::string{lang::translate("Syncing Repositories")});
     std::atomic<int> completed(0);
     std::atomic<std::uint64_t> fetched_bytes(0);
     const int total = static_cast<int>(sources.size());
@@ -3187,7 +3594,7 @@ bool clean_apt_archives_cache() {
 
     std::error_code ec;
     if (!fs::exists(archives, ec)) {
-        std::print("APT archives directory does not exist: {}\n", archives);
+        tprint("APT archives directory does not exist: {}\n", archives);
         return true;
     }
 
@@ -3196,7 +3603,7 @@ bool clean_apt_archives_cache() {
 
     for (const auto& entry : fs::directory_iterator(archives, ec)) {
         if (ec) {
-            std::print("E: Failed to read APT archives directory: {}\n", archives);
+            tprint("E: Failed to read APT archives directory: {}\n", archives);
             return false;
         }
         std::string name = entry.path().filename().string();
@@ -3215,9 +3622,9 @@ bool clean_apt_archives_cache() {
     }
 
     if (removed_any) {
-        std::print("APT archives cleaned: {} ({} freed)\n", archives, format_bytes(bytes_freed));
+        tprint("APT archives cleaned: {} ({} freed)\n", archives, format_bytes(bytes_freed));
     } else {
-        std::print("APT archives already clean: {}\n", archives);
+        tprint("APT archives already clean: {}\n", archives);
     }
     return true;
 }
@@ -3230,33 +3637,33 @@ bool clean_weld_cache_only() {
     std::string cache_dir = g_weld_cache_dir;
     if (!fs::exists(cache_dir, ec)) {
         if (!fs::create_directories(cache_dir, ec)) {
-            log_error(std::format("failed to create Weld cache directory: {}", cache_dir));
+            log_error(tformat("failed to create Weld cache directory: {}", cache_dir));
             return false;
         }
-        std::print("Weld cache is already clean.\n");
+        tprint("Weld cache is already clean.\n");
         return true;
     }
     bool removed_any = false;
     for (const auto& entry : fs::directory_iterator(cache_dir, ec)) {
         if (ec) {
-            log_error(std::format("failed to read Weld cache directory: {}", cache_dir));
+            log_error(tformat("failed to read Weld cache directory: {}", cache_dir));
             return false;
         }
         fs::remove_all(entry.path(), ec);
         if (ec) {
-            log_error(std::format("failed to remove: {}", entry.path().string()));
+            log_error(tformat("failed to remove: {}", entry.path().string()));
             return false;
         }
         removed_any = true;
     }
     if (!fs::exists(cache_dir, ec) && !fs::create_directories(cache_dir, ec)) {
-        log_error(std::format("failed to recreate Weld cache directory: {}", cache_dir));
+        log_error(tformat("failed to recreate Weld cache directory: {}", cache_dir));
         return false;
     }
     if (removed_any) {
-        std::print("Weld cache cleaned: {}\n", cache_dir);
+        tprint("Weld cache cleaned: {}\n", cache_dir);
     } else {
-        std::print("Weld cache is already clean.\n");
+        tprint("Weld cache is already clean.\n");
     }
     return true;
 #endif
@@ -3298,27 +3705,27 @@ bool autoclean_apt_archives_cache() {
 
     std::error_code ec;
     if (!fs::exists(archives, ec)) {
-        std::print("APT archives directory does not exist: {}\n", archives);
+        tprint("APT archives directory does not exist: {}\n", archives);
         return true;
     }
     if (!fs::exists(archives + "partial", ec)) {
-        std::print("W: APT archives partial directory missing, skipping APT autoclean: {}partial/\n", archives);
+        tprint("W: APT archives partial directory missing, skipping APT autoclean: {}partial/\n", archives);
         return true;
     }
 
     WeldArchiveCleaner cleaner;
     if (!cleaner.Go(archives, *cache)) {
         _error->DumpErrors();
-        log_error(std::format("APT autoclean encountered errors while cleaning: {}", archives));
+        log_error(tformat("APT autoclean encountered errors while cleaning: {}", archives));
         return false;
     }
     _error->DumpErrors();
 
     if (cleaner.removed_count > 0) {
-        std::print("APT autoclean removed {} obsolete .deb file(s) ({} freed)\n",
+        tprint("APT autoclean removed {} obsolete .deb file(s) ({} freed)\n",
                    cleaner.removed_count, format_bytes(cleaner.bytes_freed));
     } else {
-        std::print("APT archives: no obsolete packages found.\n");
+        tprint("APT archives: no obsolete packages found.\n");
     }
     return true;
 }
@@ -3330,7 +3737,7 @@ bool autoclean_weld_cache_only() {
     std::error_code ec;
     std::string cache_dir = g_weld_cache_dir;
     if (!fs::exists(cache_dir, ec)) {
-        std::print("Weld cache directory does not exist: {}\n", cache_dir);
+        tprint("Weld cache directory does not exist: {}\n", cache_dir);
         return true;
     }
 
@@ -3355,7 +3762,7 @@ bool autoclean_weld_cache_only() {
                 if (!ec) bytes_freed += sz;
                 fs::remove(file_entry.path(), ec);
                 if (!ec) {
-                    std::print("Weld autoclean removed stale package: {}\n", filename);
+                    tprint("Weld autoclean removed stale package: {}\n", filename);
                     removed_any = true;
                 }
             }
@@ -3363,9 +3770,9 @@ bool autoclean_weld_cache_only() {
     }
 
     if (removed_any) {
-        std::print("Weld autoclean finished. Space freed: {}\n", format_bytes(bytes_freed));
+        tprint("Weld autoclean finished. Space freed: {}\n", format_bytes(bytes_freed));
     } else {
-        std::print("Weld cache is already clean. No obsolete packages found.\n");
+        tprint("Weld cache is already clean. No obsolete packages found.\n");
     }
     return true;
 #endif
@@ -3379,12 +3786,12 @@ bool autoclean_weld_cache() {
 
 void print_install_already_present_message(const std::string& pkg_name, bool is_upgrade) {
     if (is_upgrade) {
-        std::print("{} is already up to date.\n", pkg_name);
+        tprint("{} is already up to date.\n", pkg_name);
         return;
     }
-    std::print("{} is already installed. To upgrade it, run weld upgrade {}\n", pkg_name, pkg_name);
-    std::print("or weld upgrade with no arguments to upgrade all packages.\n");
-    std::print("For large transactions, -now skips the sandbox verification step.\n");
+    tprint("{} is already installed. To upgrade it, run weld upgrade {}\n", pkg_name, pkg_name);
+    tprint("or weld upgrade with no arguments to upgrade all packages.\n");
+    tprint("For large transactions, -now skips the sandbox verification step.\n");
 }
 
 std::vector<WeldRepoMetadata> load_cached_weld_metadata() {
@@ -3404,14 +3811,14 @@ std::vector<WeldRepoMetadata> load_cached_weld_metadata() {
         std::string sig_path = g_weld_etc_dir + "/" + sanitize_filename(source.release) + "/" + std::string{kWeldIndexFileName} + ".minisig";
         std::string sig_content;
         if (!read_text_file(sig_path, sig_content)) {
-            log_error(std::format("repository {} is missing its minisign signature file. refusing to load.",
+            log_error(tformat("repository {} is missing its minisign signature file. refusing to load.",
                                   source.base_url));
             continue;
         }
 
         auto verified = verify_repo_metadata_signature(content, sig_content);
         if (!verified) {
-            log_error(std::format("cached signature for {} is invalid: {}. refusing to load.",
+            log_error(tformat("cached signature for {} is invalid: {}. refusing to load.",
                                   source.base_url, verified.error()));
             continue;
         }
@@ -3422,7 +3829,7 @@ std::vector<WeldRepoMetadata> load_cached_weld_metadata() {
         metadata.trusted_comment = std::move(verified.value());
         std::string parse_err;
         if (!parse_weld_repo_metadata_wrpl(content, metadata, parse_err)) {
-            log_error(std::format("metadata for {} is malformed: {}. refusing to load.",
+            log_error(tformat("metadata for {} is malformed: {}. refusing to load.",
                                   source.base_url, parse_err));
             continue;
         }
@@ -3536,7 +3943,7 @@ std::string build_weld_download_url(const WeldPackageCandidate& candidate) {
         file_name.erase(pos, 2);
     }
     while (!file_name.empty() && file_name.front() == '/') file_name.erase(file_name.begin());
-    return std::format("{}/releases/{}/{}", candidate.base_url, candidate.release, file_name);
+    return tformat("{}/releases/{}/{}", candidate.base_url, candidate.release, file_name);
 }
 
 bool should_use_weld_candidate(const WeldPackageCandidate& weld_candidate,
@@ -3597,13 +4004,13 @@ bool download_weld_packages(std::vector<PendingWeldDownload>& pending_weld_downl
                 if (idx >= pending_weld_downloads.size()) break;
                 auto& pending = pending_weld_downloads[idx];
                 if (!cache_weld_package(pending.candidate, pending.local_path)) {
-                    pending.error_msg = std::format(
+                    pending.error_msg = tformat(
                         "E: Failed to download {} from the Weld repository.\n", pending.pkg_name);
                     continue;
                 }
 
                 if (pending.candidate.sha256.empty()) {
-                    pending.error_msg = std::format(
+                    pending.error_msg = tformat(
                         "E: SHA256 checksum is missing in metadata for package {}.\n"
                         "E: Refusing to install unverified package.\n", pending.pkg_name);
                     std::error_code rm_ec;
@@ -3613,7 +4020,7 @@ bool download_weld_packages(std::vector<PendingWeldDownload>& pending_weld_downl
 
                 std::string local_hash = calculate_sha256(pending.local_path);
                 if (local_hash != pending.candidate.sha256) {
-                    pending.error_msg = std::format(
+                    pending.error_msg = tformat(
                         "E: SHA256 checksum mismatch for {}.\n"
                         "E: Expected: {}\n"
                         "E: Got:      {}\n"
@@ -3665,20 +4072,20 @@ bool resolve_install_decisions(const std::vector<std::string>& pkgs, std::vector
     for (const auto& pkg_target : pkgs) {
         if (pkg_target.ends_with(".deb")) {
             if (pkg_target.find("..") != std::string::npos || pkg_target.find('\0') != std::string::npos) {
-                if (!quiet) log_error(std::format("suspicious path traversal in: {}", pkg_target));
+                if (!quiet) log_error(tformat("suspicious path traversal in: {}", pkg_target));
                 had_error = true;
                 continue;
             }
             FdGuard probe_fd{open_no_follow(pkg_target, O_RDONLY)};
             if (!probe_fd) {
-                if (!quiet) log_error(std::format("unable to locate local package file: {}", pkg_target));
+                if (!quiet) log_error(tformat("unable to locate local package file: {}", pkg_target));
                 had_error = true;
                 continue;
             }
             struct stat st{};
             bool is_regular = (fstat(probe_fd.get(), &st) == 0 && S_ISREG(st.st_mode));
             if (!is_regular) {
-                if (!quiet) log_error(std::format("local package is not a regular file: {}", pkg_target));
+                if (!quiet) log_error(tformat("local package is not a regular file: {}", pkg_target));
                 had_error = true;
                 continue;
             }
@@ -3702,7 +4109,7 @@ bool resolve_install_decisions(const std::vector<std::string>& pkgs, std::vector
         WeldPackageCandidate weld_candidate = find_best_weld_candidate(repos, pkg_name);
 
         if (!apt_state.found && !weld_candidate.found) {
-            if (!quiet) log_error(std::format("unable to locate package {}", pkg_name));
+            if (!quiet) log_error(tformat("unable to locate package {}", pkg_name));
             had_error = true;
             continue;
         }
@@ -3723,7 +4130,7 @@ bool resolve_install_decisions(const std::vector<std::string>& pkgs, std::vector
         }
 
         if (!apt_state.found || apt_state.candidate_version.empty()) {
-            if (!quiet) log_error(std::format("unable to locate package {}", pkg_name));
+            if (!quiet) log_error(tformat("unable to locate package {}", pkg_name));
             had_error = true;
             continue;
         }
@@ -3801,14 +4208,14 @@ bool parse_ztslo_update(const std::string& text, ZtsloUpdate& out, std::string& 
         std::string name;
         std::string as_token;
         if (!(body >> name >> as_token) || as_token != "as") {
-            error_out = std::format("malformed define statement: {}", trimmed);
+            error_out = tformat("malformed define statement: {}", trimmed);
             return false;
         }
         std::string value_part;
         std::getline(body, value_part);
         std::string value = strip_quotes(trim(value_part));
         if (value.empty()) {
-            error_out = std::format("define statement for {} has an empty value", name);
+            error_out = tformat("define statement for {} has an empty value", name);
             return false;
         }
 
@@ -3885,7 +4292,7 @@ std::string normalize_ztslo_debian_sources(const std::string& raw, std::string& 
         std::string type;
         ls >> type;
         if (type != "deb" && type != "deb-src") {
-            error_out = std::format("unsupported sources line (expected 'deb ...'): {}", trimmed);
+            error_out = tformat("unsupported sources line (expected 'deb ...'): {}", trimmed);
             return {};
         }
         lines.push_back(trimmed);
@@ -3924,7 +4331,7 @@ int compare_arvor_versions(const std::string& a, const std::string& b) {
 void print_successful_install() {
     constexpr std::string_view kGreen = "\033[38;5;114m";
     constexpr std::string_view kReset = "\033[0m";
-    std::print("{}Transaction completed successfully.{}\n", kGreen, kReset);
+    tprint("{}Transaction completed successfully.{}\n", kGreen, kReset);
 }
 
 std::expected<std::string, std::string> read_arvor_version_from_os_release() {
@@ -3947,23 +4354,23 @@ std::expected<std::string, std::string> read_arvor_version_from_os_release() {
 
 void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
 #ifdef nflinux
-    const std::string ztslo_url = std::format("{}/update.ztslo", kArvorUpdatesBaseUrl);
-    const std::string ztslo_sig_url = std::format("{}.minisig", ztslo_url);
+    const std::string ztslo_url = tformat("{}/update.ztslo", kArvorUpdatesBaseUrl);
+    const std::string ztslo_sig_url = tformat("{}.minisig", ztslo_url);
 
     std::string ztslo = curl_fetch_string(ztslo_url);
     if (ztslo.empty()) {
-        log_error(std::format("failed to download the release update file {}", ztslo_url));
+        log_error(tformat("failed to download the release update file {}", ztslo_url));
         return;
     }
     std::string ztslo_sig = curl_fetch_string(ztslo_sig_url);
     if (ztslo_sig.empty()) {
-        log_error(std::format("{} is missing its minisign signature ({}).", ztslo_url, ztslo_sig_url));
+        log_error(tformat("{} is missing its minisign signature ({}).", ztslo_url, ztslo_sig_url));
         log_error("minisign verification is mandatory; refusing to continue.");
         return;
     }
     auto verified = verify_repo_metadata_signature(ztslo, ztslo_sig);
     if (!verified) {
-        log_error(std::format("refusing to upgrade: update.ztslo signature could not be verified: {}",
+        log_error(tformat("refusing to upgrade: update.ztslo signature could not be verified: {}",
                               verified.error()));
         return;
     }
@@ -3971,36 +4378,36 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
     ZtsloUpdate upd;
     std::string parse_err;
     if (!parse_ztslo_update(ztslo, upd, parse_err)) {
-        log_error(std::format("update.ztslo is malformed: {}", parse_err));
+        log_error(tformat("update.ztslo is malformed: {}", parse_err));
         return;
     }
 
     const int cmp = compare_arvor_versions(arv_version, upd.version);
     if (cmp > 0) {
-        std::print("You are running a development build of Arvor Linux, or the remote release server may be outdated.\n");
-        std::print("Local version: {} | Remote version: {}\n", arv_version, upd.version);
-        std::print("No upgradeable release was found for your channel.\n");
+        tprint("You are running a development build of Arvor Linux, or the remote release server may be outdated.\n");
+        tprint("Local version: {} | Remote version: {}\n", arv_version, upd.version);
+        tprint("No upgradeable release was found for your channel.\n");
         return;
     }
     if (cmp == 0) {
-        std::print("Arvor Linux is already up to date (version {}).\n", arv_version);
+        tprint("Arvor Linux is already up to date (version {}).\n", arv_version);
         return;
     }
 
-    std::print("Arvor Linux local version: {}\n", arv_version);
-    std::print("A newer release ({}) is available.\n", upd.version);
-    if (!upd.description.empty()) std::print("{}\n", upd.description);
-    std::print("Proceed with upgrade? [Y/n] ");
+    tprint("Arvor Linux local version: {}\n", arv_version);
+    tprint("A newer release ({}) is available.\n", upd.version);
+    if (!upd.description.empty()) tprint("{}\n", upd.description);
+    tprint("Proceed with upgrade? [Y/n] ");
     std::cout.flush();
     if (!g_assume_yes) {
         std::string answer;
         std::getline(std::cin, answer);
         if (!answer.empty() && answer != "y" && answer != "Y") {
-            std::print("Upgrade cancelled.\n");
+            tprint("Upgrade cancelled.\n");
             return;
         }
     } else {
-        std::print("\n");
+        tprint("\n");
     }
 
     if (!valid_ztslo_repository_number(upd.repository_number)) {
@@ -4014,19 +4421,19 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
     std::string deb_err;
     std::string apt_sources = normalize_ztslo_debian_sources(upd.debian_repository, deb_err);
     if (apt_sources.empty()) {
-        log_error(std::format("update.ztslo declares an invalid DEBIAN_REPOSITORY: {}", deb_err));
+        log_error(tformat("update.ztslo declares an invalid DEBIAN_REPOSITORY: {}", deb_err));
         return;
     }
 
-    const std::string weld_base_url = std::format("{}{}", kArvorWeldRepoBaseUrl, upd.repository_number);
-    const std::string weld_sources = std::format("deb {} {}\n", weld_base_url, upd.weld_repository);
+    const std::string weld_base_url = tformat("{}{}", kArvorWeldRepoBaseUrl, upd.repository_number);
+    const std::string weld_sources = tformat("deb {} {}\n", weld_base_url, upd.weld_repository);
 
     g_config_backup.backup();
 
     g_config_backup.set_new("", weld_sources);
     g_config_backup.apply_new();
 
-    std::print("Syncing repository {} (variant {})...\n", weld_base_url, upd.weld_repository);
+    tprint("Syncing repository {} (variant {})...\n", weld_base_url, upd.weld_repository);
     if (!sync_weld_metadata()) {
         log_error("failed to synchronize the new Weld repository; aborting the upgrade.");
         g_config_backup.restore_orig();
@@ -4057,20 +4464,20 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
             auto last = std::ranges::unique(weld_upgrade_names);
             weld_upgrade_names.erase(last.begin(), weld_upgrade_names.end());
             if (!weld_upgrade_names.empty()) {
-                std::print("Upgrading applications from the Weld repository first...\n");
+                tprint("Upgrading applications from the Weld repository first...\n");
                 perform_install_transaction(weld_upgrade_names, apply_host, true);
             } else {
-                std::print("Weld repository applications are already up to date.\n");
+                tprint("Weld repository applications are already up to date.\n");
             }
         } else {
-            std::print("W: no Weld repositories are configured; skipping the Weld application upgrade phase.\n");
+            tprint("W: no Weld repositories are configured; skipping the Weld application upgrade phase.\n");
         }
     }
 
     g_config_backup.set_new(apt_sources, weld_sources);
     g_config_backup.apply_new();
 
-    std::print("Refreshing package indexes for release {}...\n", upd.version);
+    tprint("Refreshing package indexes for release {}...\n", upd.version);
     {
         pkgCacheFile cache_file;
         pkgSourceList* src_list = cache_file.GetSourceList();
@@ -4080,7 +4487,7 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
             g_config_backup.restore_orig();
             return;
         }
-        WeldSyncStatus status("Syncing Repositories");
+        WeldSyncStatus status(std::string{lang::translate("Syncing Repositories")});
         if (!ListUpdate(status, *src_list)) {
             _error->DumpErrors();
             log_error("failed to refresh the package indexes for the new release; aborting the upgrade.");
@@ -4089,7 +4496,7 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
         }
     }
 
-    std::print("Performing the Arvor Linux release upgrade to {}...\n", upd.version);
+    tprint("Performing the Arvor Linux release upgrade to {}...\n", upd.version);
     perform_transaction("dist-upgrade", std::vector<std::string>(), apply_host);
 #else
     (void)apply_host;
@@ -4130,17 +4537,17 @@ void print_wrapped_package_list(const std::vector<PlannedPackageChange>& items, 
         if (!item.version.empty()) token += " (" + item.version + ")";
         if (!item.arch.empty()) token += " (" + item.arch + ")";
         if (column > 0 && column + 2 + static_cast<int>(token.size()) > width) {
-            std::print("\n");
+            tprint("\n");
             column = 0;
         }
         if (column > 0) {
-            std::print("  ");
+            tprint("  ");
             column += 2;
         }
-        std::print("{}{}{}", color, token, kReset);
+        tprint("{}{}{}", color, token, kReset);
         column += static_cast<int>(token.size());
     }
-    std::print("\n");
+    tprint("\n");
 }
 
 PlanOutcome compute_transaction_plan(const std::string& action, const std::vector<std::string>& targets,
@@ -4149,7 +4556,7 @@ PlanOutcome compute_transaction_plan(const std::string& action, const std::vecto
     installs.clear();
     removals.clear();
 
-    CompactSpinner list_spin("Getting Package list", " ... ", false);
+    CompactSpinner list_spin(std::string{lang::translate("Getting Package list")}, " ... ", false);
     pkgCacheFile cache_file;
     pkgSourceList* src_list = cache_file.GetSourceList();
     if (src_list == nullptr) {
@@ -4170,7 +4577,7 @@ PlanOutcome compute_transaction_plan(const std::string& action, const std::vecto
     }
     list_spin.finish(true);
 
-    CompactSpinner tree_spin("Building Dependency Tree", "...... ", false);
+    CompactSpinner tree_spin(std::string{lang::translate("Building Dependency Tree")}, "...... ", false);
     pkgDepCache* dep_cache = cache_file.GetDepCache();
     if (dep_cache == nullptr) {
         tree_spin.finish(false);
@@ -4196,7 +4603,7 @@ PlanOutcome compute_transaction_plan(const std::string& action, const std::vecto
             pkgCache::PkgIterator pkg = cache->FindPkg(pkg_name);
             if (pkg.end()) {
                 tree_spin.finish(false);
-                log_error(std::format("package {} not found", pkg_name));
+                log_error(tformat("package {} not found", pkg_name));
                 return PlanOutcome::Failed;
             }
             if (is_spec && spec.has_version()) {
@@ -4210,7 +4617,7 @@ PlanOutcome compute_transaction_plan(const std::string& action, const std::vecto
                 }
                 if (!matched) {
                     tree_spin.finish(false);
-                    log_error(std::format("version {} is not available for package {}",
+                    log_error(tformat("version {} is not available for package {}",
                                           spec.version, spec.name));
                     return PlanOutcome::Failed;
                 }
@@ -4228,7 +4635,7 @@ PlanOutcome compute_transaction_plan(const std::string& action, const std::vecto
             pkgCache::PkgIterator pkg = cache->FindPkg(pkg_name);
             if (pkg.end()) {
                 tree_spin.finish(false);
-                log_error(std::format("package {} not found", pkg_name));
+                log_error(tformat("package {} not found", pkg_name));
                 return PlanOutcome::Failed;
             }
             fixer.Clear(pkg);
@@ -4250,7 +4657,7 @@ PlanOutcome compute_transaction_plan(const std::string& action, const std::vecto
         }
     } else {
         tree_spin.finish(false);
-        log_error(std::format("unknown transaction: {}", action));
+        log_error(tformat("unknown transaction: {}", action));
         return PlanOutcome::Failed;
     }
 
@@ -4307,26 +4714,26 @@ bool confirm_transaction_plan(const std::string& action,
 
     const std::vector<PlannedPackageChange>& main_set = is_removal_action ? removals : installs;
     if (!main_set.empty()) {
-        std::print("{}The following packages will be {}:{}\n", kYellow, verb, kReset);
+        tprint("{}The following packages will be {}:{}\n", kYellow, verb, kReset);
         print_wrapped_package_list(main_set, kGreen);
     }
     if (!is_removal_action && !removals.empty()) {
-        std::print("{}The following packages will be removed:{}\n", kYellow, kReset);
+        tprint("{}The following packages will be removed:{}\n", kYellow, kReset);
         print_wrapped_package_list(removals, kRed);
     }
-    std::print("\n");
+    tprint("\n");
 
     if (g_assume_yes) {
-        std::print("Proceed? (y/n) y\n");
+        tprint("Proceed? (y/n) y\n");
         return true;
     }
-    std::print("Proceed? (y/n) ");
+    tprint("Proceed? (y/n) ");
     std::cout.flush();
     std::string answer;
     std::getline(std::cin, answer);
     const std::string low = to_lower_copy(trim(answer));
     if (low == "y" || low == "yes") return true;
-    std::print("Transaction aborted by user.\n");
+    tprint("Transaction aborted by user.\n");
     return false;
 }
 
@@ -4339,7 +4746,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         case PlanOutcome::Failed:
             return;
         case PlanOutcome::NoChanges:
-            std::print("No changes to apply. Your system is up to date.\n");
+            tprint("No changes to apply. Your system is up to date.\n");
             return;
         case PlanOutcome::Proceed:
             break;
@@ -4425,7 +4832,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
 
             if (auto seccomp = ChrootSeccompManager::apply_filter(); !seccomp) {
                 if (have_err) {
-                    std::string msg = std::format("E: SECCOMP initialization failed: {}\n", seccomp.error());
+                    std::string msg = tformat("E: SECCOMP initialization failed: {}\n", seccomp.error());
                     ssize_t written = write(err_pipe[1], msg.data(), msg.size());
                     (void)written;
                 }
@@ -4480,7 +4887,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             apt_write.reset();
             err_write.reset();
 
-            CompactSpinner sandbox_spin("Testing in a separate environment", " ... ", true);
+            CompactSpinner sandbox_spin(std::string{lang::translate("Testing in a separate environment")}, " ... ", true);
 
             std::atomic<int> apt_percent(-1);
             std::string child_stderr_output;
@@ -4543,7 +4950,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
                 if (!manage_sandbox("merge")) {
                     sandbox_spin.finish(false);
                     g_config_backup.restore_orig();
-                    std::print("\n\033[1;31mE:\033[0m Sandbox merge failed.\n");
+                    tprint("\n\033[1;31mE:\033[0m Sandbox merge failed.\n");
                     return;
                 }
             } else {
@@ -4553,17 +4960,17 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             if (!waited) {
                 sandbox_spin.finish(false);
                 g_config_backup.restore_orig();
-                std::print("\n\033[1;31mE:\033[0m Sandbox verification interrupted.\n");
+                tprint("\n\033[1;31mE:\033[0m Sandbox verification interrupted.\n");
                 return;
             }
             if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
                 sandbox_spin.finish(false);
                 g_config_backup.restore_orig();
-                std::print("\n\033[1;31mE:\033[0m Sandbox verification failed.\n");
+                tprint("\n\033[1;31mE:\033[0m Sandbox verification failed.\n");
                 if (!child_stderr_output.empty()) {
-                    std::print("---- sandbox error output ----\n{}", child_stderr_output);
-                    if (child_stderr_output.back() != '\n') std::print("\n");
-                    std::print("------------------------------\n");
+                    tprint("---- sandbox error output ----\n{}", child_stderr_output);
+                    if (child_stderr_output.back() != '\n') tprint("\n");
+                    tprint("------------------------------\n");
                 }
                 return;
             }
@@ -4572,19 +4979,19 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             if (g_on_reboot) {
                 const bool use_color = isatty(STDOUT_FILENO) == 1;
                 const char* note_prefix = use_color ? "\033[1mN:\033[0m " : "N: ";
-                std::print("{}The transaction was applied to the sandbox and will be merged "
+                tprint("{}The transaction was applied to the sandbox and will be merged "
                           "into the host on the next reboot.\n", note_prefix);
                 return;
             }
         } else {
-            std::print("\033[1;31mE:\033[0m Unable to fork process for sandbox verification.\n");
+            tprint("\033[1;31mE:\033[0m Unable to fork process for sandbox verification.\n");
             return;
         }
     }
 
     if (report_dpkg_db_lock_busy()) {
         g_config_backup.restore_orig();
-        std::print("Transaction aborted. Nothing was changed on the host.\n");
+        tprint("Transaction aborted. Nothing was changed on the host.\n");
         return;
     }
     g_config_backup.restore_orig();
@@ -4664,17 +5071,17 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
     if (host_pid > 0) {
         host_write.reset();
         host_err_write.reset();
-        std::string host_verb = "Installing";
+        std::string host_verb = std::string{lang::translate("Installing")};
         if (action == "remove") {
-            host_verb = "Removing";
+            host_verb = std::string{lang::translate("Removing")};
         } else if (action == "purge") {
-            host_verb = "Purging";
+            host_verb = std::string{lang::translate("Purging")};
         } else if (action == "upgrade" || action == "dist-upgrade") {
-            host_verb = "Upgrading";
+            host_verb = std::string{lang::translate("Upgrading")};
         } else if (g_force_reinstall) {
-            host_verb = "Reinstalling";
+            host_verb = std::string{lang::translate("Reinstalling")};
         }
-        apply_spin = std::make_unique<CompactSpinner>(host_verb + " in the Host Environment",
+        apply_spin = std::make_unique<CompactSpinner>(tformat("{} in the Host Environment", host_verb),
                                                        " .... ", true);
 
         std::atomic<int> host_percent(-1);
@@ -4735,9 +5142,9 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         if (!host_ok) {
             if (apply_spin) apply_spin->finish(false);
             if (!host_stderr_output.empty()) {
-                std::print("\n---- host transaction error output ----\n{}", host_stderr_output);
-                if (host_stderr_output.back() != '\n') std::print("\n");
-                std::print("---------------------------------------\n");
+                tprint("\n---- host transaction error output ----\n{}", host_stderr_output);
+                if (host_stderr_output.back() != '\n') tprint("\n");
+                tprint("---------------------------------------\n");
             }
         }
     }
@@ -4748,7 +5155,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         create_snapshot("apt-post");
         print_successful_install();
     } else {
-        std::print("\n\033[1;31mE:\033[0m Host transaction failed. Rolling back to previous snapshot...\n");
+        tprint("\n\033[1;31mE:\033[0m Host transaction failed. Rolling back to previous snapshot...\n");
         g_config_backup.restore_orig();
         if (snapshot_created) do_rollback("apt-pre");
     }
@@ -4797,20 +5204,20 @@ void perform_global_upgrade(bool apply_host) {
         if (candidate.sha256.empty()) {
             std::error_code rm_ec;
             fs::remove(local_path, rm_ec);
-            std::print("W: No SHA256 checksum found in metadata for {}, skipping.\n", pkg_name);
+            tprint("W: No SHA256 checksum found in metadata for {}, skipping.\n", pkg_name);
             return;
         }
         std::string h = calculate_sha256(local_path);
         if (h != candidate.sha256) {
             std::error_code rm_ec;
             fs::remove(local_path, rm_ec);
-            std::print("E: Checksum mismatch for {}, skipping.\n", pkg_name);
+            tprint("E: Checksum mismatch for {}, skipping.\n", pkg_name);
             return;
         }
-        std::print("Queuing weld upgrade: {}", pkg_name);
-        if (!installed_version.empty()) std::print(" ({} -> {})", installed_version, candidate.version);
-        else std::print(" ({})", candidate.version);
-        std::print("\n");
+        tprint("Queuing weld upgrade: {}", pkg_name);
+        if (!installed_version.empty()) tprint(" ({} -> {})", installed_version, candidate.version);
+        else tprint(" ({})", candidate.version);
+        tprint("\n");
         weld_upgrade_args.push_back(std::move(local_path));
     };
 
@@ -4834,24 +5241,24 @@ void perform_global_upgrade(bool apply_host) {
                 WeldPackageCandidate c = find_best_weld_candidate(repos, req);
                 if (!iv.empty()) {
                     if (c.found && compare_versions(c.version, iv) > 0) {
-                        std::print("Upgrading required package: {} ({} -> {})\n", req, iv, c.version);
+                        tprint("Upgrading required package: {} ({} -> {})\n", req, iv, c.version);
                         try_queue_weld_upgrade(req, iv);
                         handled_pkgs.insert(req);
                     }
                     continue;
                 }
                 if (c.found) {
-                    std::print("Installing required package: {}\n", req);
+                    tprint("Installing required package: {}\n", req);
                     perform_install_transaction({req}, apply_host);
                     handled_pkgs.insert(req);
                 } else {
                     AptPackageState apt_state = get_apt_package_state(cache_file, req);
                     if (apt_state.found) {
-                        std::print("Installing required package: {}\n", req);
+                        tprint("Installing required package: {}\n", req);
                         perform_install_transaction({req}, apply_host);
                         handled_pkgs.insert(req);
                     } else {
-                        log_warning(std::format("required package {} not found in any repo, skipping.", req));
+                        log_warning(tformat("required package {} not found in any repo, skipping.", req));
                     }
                 }
             }
@@ -4867,11 +5274,11 @@ void perform_global_upgrade(bool apply_host) {
     }
 
     if (!weld_upgrade_args.empty()) {
-        std::print("Upgrading Weld packages first...\n");
+        tprint("Upgrading Weld packages first...\n");
         perform_transaction_argv("install", weld_upgrade_args, apply_host);
     }
 
-    std::print("Proceeding with standard apt upgrade...\n");
+    tprint("Proceeding with standard apt upgrade...\n");
     perform_transaction("upgrade", std::vector<std::string>(), apply_host);
 }
 
@@ -4903,7 +5310,7 @@ PrecheckResult precheck_transaction(const std::string& action, const std::vector
         }
 
         if (probe_dep_cache->InstCount() == 0 && probe_dep_cache->DelCount() == 0) {
-            if (!quiet) std::print("No packages to upgrade. Your system is up to date.\n");
+            if (!quiet) tprint("No packages to upgrade. Your system is up to date.\n");
             return PrecheckResult::NoChanges;
         }
         return PrecheckResult::Proceed;
@@ -4934,7 +5341,7 @@ PrecheckResult precheck_transaction(const std::string& action, const std::vector
         std::string pkg_name = is_spec ? spec.name : pkg_target;
         pkgCache::PkgIterator pkg = cache->FindPkg(is_spec ? spec.cache_lookup_name() : pkg_target);
         if (pkg.end()) {
-            if (!quiet) log_error(std::format("package {} not found", pkg_name));
+            if (!quiet) log_error(tformat("package {} not found", pkg_name));
             return PrecheckResult::Failed;
         }
 
@@ -4945,7 +5352,7 @@ PrecheckResult precheck_transaction(const std::string& action, const std::vector
                     if (v.VerStr() == spec.version) { available = true; break; }
                 }
                 if (!available) {
-                    if (!quiet) log_error(std::format("version {} is not available for package {}",
+                    if (!quiet) log_error(tformat("version {} is not available for package {}",
                                                       spec.version, spec.name));
                     return PrecheckResult::Failed;
                 }
@@ -4954,7 +5361,7 @@ PrecheckResult precheck_transaction(const std::string& action, const std::vector
             }
             pkgCache::VerIterator cand = dep_cache->GetCandidateVersion(pkg);
             if (pkg->CurrentVer != 0 && (cand.end() || cand == pkg.CurrentVer())) {
-                if (!quiet) std::print("{} is already the newest version.\n", pkg_name);
+                if (!quiet) tprint("{} is already the newest version.\n", pkg_name);
                 continue;
             }
             has_changes = true;
@@ -4962,7 +5369,7 @@ PrecheckResult precheck_transaction(const std::string& action, const std::vector
         }
 
         if (pkg->CurrentVer == 0) {
-            if (!quiet) std::print("W: package {} is not installed.\n", pkg_name);
+            if (!quiet) tprint("W: package {} is not installed.\n", pkg_name);
             continue;
         }
         has_changes = true;
@@ -4973,7 +5380,7 @@ PrecheckResult precheck_transaction(const std::string& action, const std::vector
 
 int run_search(const std::vector<std::string>& terms, int page) {
     if (terms.empty()) {
-        std::print("Usage: weld search <term> [-p <page>]\n");
+        tprint("Usage: weld search <term> [-p <page>]\n");
         return 1;
     }
     if (page < 1) page = 1;
@@ -4999,9 +5406,9 @@ int run_search(const std::vector<std::string>& terms, int page) {
         if (index < offset || shown >= page_size) continue;
         pkgCache::VerIterator ver = pkg.VersionList();
         std::string version = ver.end() ? "" : ver.VerStr();
-        std::print("{}", name);
-        if (!version.empty()) std::print(" ({})", version);
-        std::print("\n");
+        tprint("{}", name);
+        if (!version.empty()) tprint(" ({})", version);
+        tprint("\n");
         ++shown;
     }
 
@@ -5014,31 +5421,31 @@ int run_search(const std::vector<std::string>& terms, int page) {
             ++matches;
             if (index < offset || shown >= page_size) continue;
             std::string version = extract_weld_version(pkg_name, entry.second.first);
-            std::print("{} - Provided by Weld repository {}", pkg_name, repo.base_url);
-            if (!version.empty()) std::print(", version {}", version);
-            std::print(".\n");
+            tprint("{} - Provided by Weld repository {}", pkg_name, repo.base_url);
+            if (!version.empty()) tprint(", version {}", version);
+            tprint(".\n");
             ++shown;
         }
     }
 
     if (matches == 0) {
-        std::print("No packages found matching \"{}\".\n", terms[0]);
+        tprint("No packages found matching \"{}\".\n", terms[0]);
         return 0;
     }
     if (shown == 0) {
-        std::print("Page {} is empty. This search has {} results.\n", page, matches);
+        tprint("Page {} is empty. This search has {} results.\n", page, matches);
         return 0;
     }
     int total_pages = (matches + page_size - 1) / page_size;
-    std::print("Page {} of {} ({} total results).", page, total_pages, matches);
-    if (page < total_pages) std::print(" Use -p {} to see more.", page + 1);
-    std::print("\n");
+    tprint("Page {} of {} ({} total results).", page, total_pages, matches);
+    if (page < total_pages) tprint(" Use -p {} to see more.", page + 1);
+    tprint("\n");
     return 0;
 }
 
 int show_package_info(const std::string& pkg_name) {
     if (pkg_name.empty()) {
-        std::print("Usage: weld info <package_name>\n");
+        tprint("Usage: weld info <package_name>\n");
         return 1;
     }
 
@@ -5048,7 +5455,7 @@ int show_package_info(const std::string& pkg_name) {
     WeldPackageCandidate weld_cand = find_best_weld_candidate(repos, pkg_name);
 
     if (!apt_state.found && !weld_cand.found) {
-        log_error(std::format("package '{}' not found in any configured repository.", pkg_name));
+        log_error(tformat("package '{}' not found in any configured repository.", pkg_name));
         return 1;
     }
 
@@ -5057,34 +5464,34 @@ int show_package_info(const std::string& pkg_name) {
     constexpr std::string_view kDim = "\033[2m";
     constexpr std::string_view kReset = "\033[0m";
 
-    std::print("{}Package Information: {}{}\n", kCyanBold, pkg_name, kReset);
-    std::print("----------------------------------------\n");
+    tprint("{}Package Information: {}{}\n", kCyanBold, pkg_name, kReset);
+    tprint("----------------------------------------\n");
 
     if (apt_state.installed) {
-        std::print("Installed:    {}yes ({}){}\n", kGreen, apt_state.installed_version, kReset);
+        tprint("Installed:    {}yes ({}){}\n", kGreen, apt_state.installed_version, kReset);
     } else {
-        std::print("Installed:    no\n");
+        tprint("Installed:    no\n");
     }
 
     if (weld_cand.found) {
-        std::print("Source:       {} ({})\n", weld_cand.base_url, weld_cand.release);
-        std::print("Version:      {}\n", weld_cand.version);
-        std::print("SHA256:       {}\n", weld_cand.sha256.empty() ? "None" : weld_cand.sha256);
+        tprint("Source:       {} ({})\n", weld_cand.base_url, weld_cand.release);
+        tprint("Version:      {}\n", weld_cand.version);
+        tprint("SHA256:       {}\n", weld_cand.sha256.empty() ? "None" : weld_cand.sha256);
         if (!weld_cand.description.empty()) {
-            std::print("Description: {}\n", weld_cand.description);
+            tprint("Description: {}\n", weld_cand.description);
         }
         for (const auto& repo : repos) {
             if (repo.base_url == weld_cand.base_url && repo.release == weld_cand.release) {
-                if (!repo.name.empty()) std::print("Repo Name:   {}\n", repo.name);
-                if (!repo.maintainer.empty()) std::print("Maintainer:  {}\n", repo.maintainer);
+                if (!repo.name.empty()) tprint("Repo Name:   {}\n", repo.name);
+                if (!repo.maintainer.empty()) tprint("Maintainer:  {}\n", repo.maintainer);
                 if (!repo.trusted_comment.empty()) {
-                    std::print("Signature:   {}verified{} ({})\n", kDim, kReset, repo.trusted_comment);
+                    tprint("Signature:   {}verified{} ({})\n", kDim, kReset, repo.trusted_comment);
                 }
                 break;
             }
         }
     } else if (apt_state.found && !apt_state.candidate_version.empty()) {
-        std::print("Version:      {}\n", apt_state.candidate_version);
+        tprint("Version:      {}\n", apt_state.candidate_version);
     }
     return 0;
 }
@@ -5097,17 +5504,17 @@ int list_installed_packages() {
     int count = 0;
     for (pkgCache::PkgIterator pkg = cache->PkgBegin(); !pkg.end(); ++pkg) {
         if (pkg->CurrentVer != 0) {
-            std::print("{} ({})\n", pkg.Name(), pkg.CurrentVer().VerStr());
+            tprint("{} ({})\n", pkg.Name(), pkg.CurrentVer().VerStr());
             ++count;
         }
     }
-    std::print("\nTotal installed packages: {}\n", count);
+    tprint("\nTotal installed packages: {}\n", count);
     return 0;
 }
 
 int show_package_why(const std::string& pkg_name) {
     if (pkg_name.empty()) {
-        std::print("Usage: weld why <package_name>\n");
+        tprint("Usage: weld why <package_name>\n");
         return 1;
     }
     pkgCacheFile cache_file;
@@ -5116,12 +5523,12 @@ int show_package_why(const std::string& pkg_name) {
 
     pkgCache::PkgIterator target_pkg = cache->FindPkg(pkg_name);
     if (target_pkg.end()) {
-        log_error(std::format("package '{}' not found.", pkg_name));
+        log_error(tformat("package '{}' not found.", pkg_name));
         return 1;
     }
 
     if (target_pkg->CurrentVer == 0) {
-        std::print("W: package '{}' is not currently installed.\n", pkg_name);
+        tprint("W: package '{}' is not currently installed.\n", pkg_name);
     }
 
     constexpr std::string_view kCyanBold = "\033[1;36m";
@@ -5129,8 +5536,8 @@ int show_package_why(const std::string& pkg_name) {
     constexpr std::string_view kGray = "\033[38;2;148;163;184m";
     constexpr std::string_view kReset = "\033[0m";
 
-    std::print("{}Dependency Tree (Why is '{}' required?):{}\n", kCyanBold, pkg_name, kReset);
-    std::print("--------------------------------------------------------\n");
+    tprint("{}Dependency Tree (Why is '{}' required?):{}\n", kCyanBold, pkg_name, kReset);
+    tprint("--------------------------------------------------------\n");
 
     int rev_count = 0;
     std::set<std::string> seen_parents;
@@ -5151,19 +5558,19 @@ int show_package_why(const std::string& pkg_name) {
     }
 
     if (rev_count == 0) {
-        std::print("  {}No installed packages depend on '{}'. It was likely installed manually or as a top-level requirement.{}\n",
+        tprint("  {}No installed packages depend on '{}'. It was likely installed manually or as a top-level requirement.{}\n",
                    kGray, pkg_name, kReset);
     } else if (rev_count == 1) {
-        std::print("\nRequired by 1 currently installed package.\n");
+        tprint("\nRequired by 1 currently installed package.\n");
     } else {
-        std::print("\nRequired by {} currently installed packages.\n", rev_count);
+        tprint("\nRequired by {} currently installed packages.\n", rev_count);
     }
     return 0;
 }
 
 int show_package_depends(const std::string& pkg_name) {
     if (pkg_name.empty()) {
-        std::print("Usage: weld depends <package_name>\n");
+        tprint("Usage: weld depends <package_name>\n");
         return 1;
     }
     pkgCacheFile cache_file;
@@ -5172,13 +5579,13 @@ int show_package_depends(const std::string& pkg_name) {
 
     pkgCache::PkgIterator target_pkg = cache->FindPkg(pkg_name);
     if (target_pkg.end()) {
-        log_error(std::format("package '{}' not found.", pkg_name));
+        log_error(tformat("package '{}' not found.", pkg_name));
         return 1;
     }
 
     pkgCache::VerIterator ver = target_pkg->CurrentVer != 0 ? target_pkg.CurrentVer() : target_pkg.VersionList();
     if (ver.end()) {
-        log_error(std::format("no versions available for package '{}'.", pkg_name));
+        log_error(tformat("no versions available for package '{}'.", pkg_name));
         return 1;
     }
 
@@ -5187,16 +5594,16 @@ int show_package_depends(const std::string& pkg_name) {
     constexpr std::string_view kYellow = "\033[1;33m";
     constexpr std::string_view kReset = "\033[0m";
 
-    std::print("{}Direct Dependencies for '{}' ({}){}\n", kCyanBold, pkg_name, ver.VerStr(), kReset);
-    std::print("--------------------------------------------------------\n");
+    tprint("{}Direct Dependencies for '{}' ({}){}\n", kCyanBold, pkg_name, ver.VerStr(), kReset);
+    tprint("--------------------------------------------------------\n");
 
     for (pkgCache::DepIterator dep = ver.DependsList(); !dep.end(); ++dep) {
         std::string type_name = dep.DepType();
         std::string target_name = dep.TargetPkg().Name();
         std::string_view color = (type_name == "Depends" || type_name == "PreDepends") ? kGreen : kYellow;
-        std::print("  {}{}: {}{}", color, type_name, kReset, target_name);
-        if (dep.TargetVer() != nullptr) std::print(" ({} {})", dep.CompType(), dep.TargetVer());
-        std::print("\n");
+        tprint("  {}{}: {}{}", color, type_name, kReset, target_name);
+        if (dep.TargetVer() != nullptr) tprint(" ({} {})", dep.CompType(), dep.TargetVer());
+        tprint("\n");
     }
     return 0;
 }
@@ -5215,7 +5622,7 @@ bool check_system_locks(bool quiet) {
     if (fcntl(fd.get(), F_SETLK, &fl) == -1) {
         if (!quiet) {
             log_error("dpkg lock (/var/lib/dpkg/lock-frontend) is currently held by another process.");
-            std::print(stderr, "Please wait for the background package operation to complete.\n");
+            tprint(stderr, "Please wait for the background package operation to complete.\n");
         }
         return false;
     }
@@ -5241,24 +5648,24 @@ void release_system_locks() {
 }
 
 void do_transaction_rollback() {
-    std::print("Querying available recovery snapshots for rollback...\n");
+    tprint("Querying available recovery snapshots for rollback...\n");
     std::string latest_snap = get_latest_snapshot("apt-pre");
     if (latest_snap.empty()) {
         latest_snap = get_latest_snapshot("root-auto");
     }
     if (latest_snap.empty()) {
-        log_error(std::format("no automatic pre-transaction snapshots found in {}.", g_auto_snap_dir));
-        std::print("Hint: You can use 'arvorctl rollback b' to restore to the last boot snapshot.\n");
+        log_error(tformat("no automatic pre-transaction snapshots found in {}.", g_auto_snap_dir));
+        tprint("Hint: You can use 'arvorctl rollback b' to restore to the last boot snapshot.\n");
         return;
     }
-    std::print("Found latest pre-transaction snapshot: \033[1;32m{}\033[0m\n", latest_snap);
-    std::print("Are you sure you want to rollback to this snapshot? [Y/n] ");
+    tprint("Found latest pre-transaction snapshot: \033[1;32m{}\033[0m\n", latest_snap);
+    tprint("Are you sure you want to rollback to this snapshot? [Y/n] ");
     std::string confirm;
     std::getline(std::cin, confirm);
     if (confirm.empty() || confirm == "y" || confirm == "Y") {
         do_rollback("apt-pre");
     } else {
-        std::print("Rollback cancelled.\n");
+        tprint("Rollback cancelled.\n");
     }
 }
 
@@ -5278,8 +5685,8 @@ void report_upgradeable_packages() {
     if (count <= 0) return;
     const bool use_color = isatty(STDOUT_FILENO) == 1;
     const char* prefix = use_color ? "\033[1;33mW:\033[0m " : "W: ";
-    if (count == 1) std::print("{}1 package needs to be updated; run weld upgrade to update it.\n", prefix);
-    else std::print("{}{} packages need to be updated; run weld upgrade to update them.\n", prefix, count);
+    if (count == 1) tprint("{}1 package needs to be updated; run weld upgrade to update it.\n", prefix);
+    else tprint("{}{} packages need to be updated; run weld upgrade to update them.\n", prefix, count);
 }
 
 bool is_gpg_signature_error(const std::string& msg) {
@@ -5315,12 +5722,12 @@ void drain_acq_errors() {
         if (is_gpg_signature_error(msg)) {
             std::string url = extract_repo_url(msg);
             if (!url.empty()) {
-                std::print("{}The repository ({}) could not have its GPG signature verified. Skipping.\n",
+                tprint("{}The repository ({}) could not have its GPG signature verified. Skipping.\n",
                            err_prefix, url);
                 continue;
             }
         }
-        std::print("{}{}\n", is_err ? err_prefix : warn_prefix, msg);
+        tprint("{}{}\n", is_err ? err_prefix : warn_prefix, msg);
     }
     _error->MergeWithStack();
 }
@@ -5334,7 +5741,7 @@ void print_fetch_summary(std::chrono::steady_clock::time_point start, std::uint6
     std::uint64_t elapsed = static_cast<std::uint64_t>(seconds + 0.5);
     const bool use_color = isatty(STDOUT_FILENO) == 1;
     const char* label = use_color ? "\033[1;36mFetched\033[0m " : "Fetched ";
-    std::print("{}{}B in {} ({}B/s)\n", label, apt_size_str(static_cast<double>(total_bytes)),
+    tprint("{}{}B in {} ({}B/s)\n", label, apt_size_str(static_cast<double>(total_bytes)),
                apt_time_str(elapsed), apt_size_str(static_cast<double>(cps)));
 }
 
@@ -5366,7 +5773,7 @@ void simulate_transaction(const std::string& action, const std::vector<std::stri
         for (const auto& pkg_name : pkgs) {
             if (pkg_name.ends_with(".deb")) {
                 if (!path_is_regular_file(pkg_name)) {
-                    log_error(std::format("unable to locate local package file: {}", pkg_name));
+                    log_error(tformat("unable to locate local package file: {}", pkg_name));
                     had_error = true;
                     continue;
                 }
@@ -5378,7 +5785,7 @@ void simulate_transaction(const std::string& action, const std::vector<std::stri
             WeldPackageCandidate weld_candidate = find_best_weld_candidate(repos, pkg_name);
 
             if (!apt_state.found && !weld_candidate.found) {
-                log_error(std::format("unable to locate package {}", pkg_name));
+                log_error(tformat("unable to locate package {}", pkg_name));
                 had_error = true;
                 continue;
             }
@@ -5403,7 +5810,7 @@ void simulate_transaction(const std::string& action, const std::vector<std::stri
             }
 
             if (!apt_state.found || apt_state.candidate_version.empty()) {
-                log_error(std::format("unable to locate package {}", pkg_name));
+                log_error(tformat("unable to locate package {}", pkg_name));
                 had_error = true;
                 continue;
             }
@@ -5432,7 +5839,7 @@ void simulate_transaction(const std::string& action, const std::vector<std::stri
         for (const auto& pkg_name : pkgs) {
             pkgCache::PkgIterator pkg = cache->FindPkg(pkg_name);
             if (pkg.end()) {
-                log_error(std::format("unable to locate package {}", pkg_name));
+                log_error(tformat("unable to locate package {}", pkg_name));
                 had_error = true;
                 continue;
             }
@@ -5447,7 +5854,7 @@ void simulate_transaction(const std::string& action, const std::vector<std::stri
         }
     }
 
-    for (const auto& l : extra_lines) std::print("{}\n", l);
+    for (const auto& l : extra_lines) tprint("{}\n", l);
 
     bool any = !extra_lines.empty();
     for (pkgCache::PkgIterator p = cache->PkgBegin(); !p.end(); ++p) {
@@ -5456,20 +5863,20 @@ void simulate_transaction(const std::string& action, const std::vector<std::stri
             std::string old_ver = (p->CurrentVer != 0) ? p.CurrentVer().VerStr() : "";
             pkgCache::VerIterator cand = dep_cache->GetCandidateVersion(p);
             std::string new_ver = cand.end() ? "" : cand.VerStr();
-            std::print("Inst {}", p.Name());
-            if (!old_ver.empty() && old_ver == new_ver) std::print(" (reinstall {})", new_ver);
-            else if (!old_ver.empty()) std::print(" ({} => {})", old_ver, new_ver);
-            else if (!new_ver.empty()) std::print(" ({})", new_ver);
-            std::print("\n");
+            tprint("Inst {}", p.Name());
+            if (!old_ver.empty() && old_ver == new_ver) tprint(" (reinstall {})", new_ver);
+            else if (!old_ver.empty()) tprint(" ({} => {})", old_ver, new_ver);
+            else if (!new_ver.empty()) tprint(" ({})", new_ver);
+            tprint("\n");
             any = true;
         } else if (state.Delete()) {
-            std::print("Remv {}\n", p.Name());
+            tprint("Remv {}\n", p.Name());
             any = true;
         }
     }
 
-    if (!any && !had_error) std::print("No changes would be made.\n");
-    std::print("Simulation only - no packages were actually changed, downloaded, or installed.\n");
+    if (!any && !had_error) tprint("No changes would be made.\n");
+    tprint("Simulation only - no packages were actually changed, downloaded, or installed.\n");
 }
 
 struct CliOptions {
@@ -5624,7 +6031,7 @@ int main(int argc, char** argv) {
                 return 0;
             }
             if (cli_options.version) {
-                std::print("{}\n", weld_version_str());
+                tprint("{}\n", weld_version_str());
                 return 0;
             }
             continue;
@@ -5636,7 +6043,7 @@ int main(int argc, char** argv) {
             } else {
                 PackageSpec spec;
                 if (!arg.ends_with(".deb") && !parse_package_spec(arg, spec)) {
-                    log_error(std::format("invalid package name: {}", arg));
+                    log_error(tformat("invalid package name: {}", arg));
                     return 1;
                 }
                 pkgs.push_back(std::move(arg));
@@ -5663,21 +6070,21 @@ int main(int argc, char** argv) {
 
     if (command == "why") {
         if (pkgs.empty()) {
-            std::print("Usage: weld why <package_name>\n");
+            tprint("Usage: weld why <package_name>\n");
             return 1;
         }
         return show_package_why(pkgs[0]);
     }
     if (command == "depends" || command == "deps") {
         if (pkgs.empty()) {
-            std::print("Usage: weld depends <package_name>\n");
+            tprint("Usage: weld depends <package_name>\n");
             return 1;
         }
         return show_package_depends(pkgs[0]);
     }
     if (command == "info" || command == "show") {
         if (pkgs.empty()) {
-            std::print("Usage: weld info <package_name>\n");
+            tprint("Usage: weld info <package_name>\n");
             return 1;
         }
         return show_package_info(pkgs[0]);
@@ -5692,7 +6099,7 @@ int main(int argc, char** argv) {
     if (g_simulate_mode) {
         if (command == "reinstall") {
             if (pkgs.empty()) {
-                std::print("Usage: weld reinstall <package_name>...\n");
+                tprint("Usage: weld reinstall <package_name>...\n");
                 return 1;
             }
             g_force_reinstall = true;
@@ -5733,7 +6140,7 @@ int main(int argc, char** argv) {
             pkgCacheFile cache_file;
             pkgSourceList* src_list = cache_file.GetSourceList();
             if (src_list != nullptr) {
-                WeldSyncStatus status("Syncing Repositories");
+                WeldSyncStatus status(std::string{lang::translate("Syncing Repositories")});
                 _error->PushToStack();
                 apt_ok = ListUpdate(status, *src_list);
                 apt_bytes = status.fetched_bytes();
@@ -5760,7 +6167,7 @@ int main(int argc, char** argv) {
 #ifdef nflinux
         auto arv_version = read_arvor_version_from_os_release();
         if (!arv_version) {
-            log_error("cannot determine the Arvor Linux version (" + arv_version.error() + ").");
+            log_error(tformat("cannot determine the Arvor Linux version ({}).", arv_version.error()));
             return 1;
         }
         do_nflinux_upgrade(apply_host, *arv_version);
@@ -5769,7 +6176,7 @@ int main(int argc, char** argv) {
 #endif
     } else if (command == "reinstall") {
         if (pkgs.empty()) {
-            std::print("Usage: weld reinstall <package_name>...\n");
+            tprint("Usage: weld reinstall <package_name>...\n");
             return 1;
         }
         g_force_reinstall = true;
@@ -5781,7 +6188,7 @@ int main(int argc, char** argv) {
     } else if (command == "remove" || command == "purge") {
         perform_transaction(command, pkgs, apply_host);
     } else {
-        log_error(std::format("unknown command: {}", command));
+        log_error(tformat("unknown command: {}", command));
         show_help();
         return 1;
     }
