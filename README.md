@@ -1,5 +1,4 @@
-<img width="4096" height="4096" alt="565" src="https://github.com/user-attachments/assets/cb7bf42d-7869-4055-ab70-5f318c9828ae" />
-
+<img width="4096" height="4096" alt="arvor" src="https://github.com/user-attachments/assets/5a000bc0-b249-40bc-847e-801fe60a5437" />
 
 
 ## Arvor Linux is an atomic, mutable Linux distribution based on Debian made by The Arvor Project
