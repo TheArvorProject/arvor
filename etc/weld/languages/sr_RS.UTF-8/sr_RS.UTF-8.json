@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   Уклања пакете заједно са њиховим конфигурационим датотекама\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   Надогради све пакете, или само наведене\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              Обавља потпуну надоградњу верзије система\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   Враћа последњу трансакцију користећи њен снимак пре трансакције\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  Враћа последњу трансакцију користећи њен снимак пре трансакције\n\n",
     "{}Query Commands:{}\n": "{}Команде за упите:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      Претражује индекс пакета (подржава -p <страница>)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       Приказује порекло, верзију и SHA256 пакета\n",

@@ -52,7 +52,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   Elimina paquetes junto con sus archivos de configuración\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   Actualiza todos los paquetes, o solo los especificados\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              Realiza una actualización completa de la versión del sistema\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   Revierte la última transacción usando su snapshot previo a la transacción\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  Revierte la última transacción usando su snapshot previo a la transacción\n\n",
     "{}Query Commands:{}\n": "{}Comandos de consulta:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      Busca en el índice de paquetes (soporta -p <página>)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       Muestra el origen, la versión y el SHA256 del paquete\n",

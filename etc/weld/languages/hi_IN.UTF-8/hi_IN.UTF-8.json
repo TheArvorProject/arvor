@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   पैकेज को उनकी कॉन्फ़िगरेशन फ़ाइलों सहित हटाता है\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   सभी पैकेज अपडेट करता है, या केवल निर्दिष्ट पैकेज\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              पूर्ण सिस्टम रिलीज़ अपग्रेड करता है\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   पिछले ट्रांज़ैक्शन को उसके पूर्व-ट्रांज़ैक्शन स्नैपशॉट का उपयोग करके पूर्ववत करता है\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  पिछले ट्रांज़ैक्शन को उसके पूर्व-ट्रांज़ैक्शन स्नैपशॉट का उपयोग करके पूर्ववत करता है\n\n",
     "{}Query Commands:{}\n": "{}क्वेरी कमांड:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      पैकेज इंडेक्स में खोजता है (-p <पेज> का समर्थन करता है)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       पैकेज का स्रोत, संस्करण और SHA256 दिखाता है\n",

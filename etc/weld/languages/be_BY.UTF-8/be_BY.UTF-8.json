@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   Выдаляе пакеты разам з іх файламі канфігурацыі\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   Абнаўляе ўсе пакеты альбо толькі ўказаныя\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              Выконвае поўнае абнаўленне версіі сістэмы\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   Адкочвае апошнюю транзакцыю, выкарыстоўваючы яе снапшот да транзакцыі\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  Адкочвае апошнюю транзакцыю, выкарыстоўваючы яе снапшот да транзакцыі\n\n",
     "{}Query Commands:{}\n": "{}Каманды запытаў:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      Шукае ў індэксе пакетаў (падтрымлівае -p <старонка>)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       Паказвае паходжанне, версію і SHA256 пакета\n",

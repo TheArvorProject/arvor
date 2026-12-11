@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   Poistaa paketit niiden asetustiedostoineen\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   Päivittää kaikki paketit tai vain määritetyt\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              Suorittaa koko järjestelmän julkaisupäivityksen\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   Palauttaa viimeisimmän transaktion sitä edeltäneen tilannevedoksen avulla\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  Palauttaa viimeisimmän transaktion sitä edeltäneen tilannevedoksen avulla\n\n",
     "{}Query Commands:{}\n": "{}Kyselykomennot:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      Etsii paketti-indeksistä (-p <sivu> tuettu)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       Näyttää paketin alkuperän, version ja SHA256:n\n",

@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   구성 파일과 함께 패키지를 제거합니다\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   모든 패키지 또는 지정한 패키지만 업그레이드합니다\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              전체 시스템 릴리스 업그레이드를 수행합니다\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   트랜잭션 전 스냅샷을 사용해 마지막 트랜잭션을 되돌립니다\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  트랜잭션 전 스냅샷을 사용해 마지막 트랜잭션을 되돌립니다\n\n",
     "{}Query Commands:{}\n": "{}조회 명령:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      패키지 인덱스를 검색합니다 (-p <페이지> 지원)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       패키지의 원본, 버전, SHA256을 표시합니다\n",

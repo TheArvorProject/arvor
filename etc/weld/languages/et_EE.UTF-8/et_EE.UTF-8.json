@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   Eemaldab pakid koos nende konfiguratsioonifailidega\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   Uuendab kõiki pakke või ainult määratud pakke\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              Teostab täieliku süsteemiväljalaske uuenduse\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   Taastab viimase tehingu tehingueelse snapshoti abil\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  Taastab viimase tehingu tehingueelse snapshoti abil\n\n",
     "{}Query Commands:{}\n": "{}Päringukäsud:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      Otsib pakkeindeksist (toetab -p <lehekülg>)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       Näitab paki päritolu, versiooni ja SHA256\n",

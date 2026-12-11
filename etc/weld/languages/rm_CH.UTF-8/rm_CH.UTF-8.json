@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   Allontanescha pachets ensemen cun lur datotecas da configuraziun\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   Actualisescha tut ils pachets, u mo quels inditgads\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              Fa ina actualisaziun cumpletta da la versiun dal sistem\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   Reverts l'ultima transacziun cun il snapshot da quella avant\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  Reverts l'ultima transacziun cun il snapshot da quella avant\n\n",
     "{}Query Commands:{}\n": "{}Cumonds da consulta:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      Tschertga en l'index dals pachets (tolera -p <pagina>)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       Mussa origlin, versiun e SHA256 dal pachet\n",

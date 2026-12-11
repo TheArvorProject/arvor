@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   Elimina paquets juntament amb els seus fitxers de configuració\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   Actualitza tots els paquets, o només els especificats\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              Realitza una actualització completa de la versió del sistema\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   Reverteix l'última transacció usant la seva snapshot prèvia\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  Reverteix l'última transacció usant la seva snapshot prèvia\n\n",
     "{}Query Commands:{}\n": "{}Ordres de consulta:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      Cerca a l'índex de paquets (admet -p <pàgina>)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       Mostra l'origen, la versió i el SHA256 del paquet\n",

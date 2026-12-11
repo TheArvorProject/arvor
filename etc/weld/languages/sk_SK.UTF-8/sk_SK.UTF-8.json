@@ -14,7 +14,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   Odstraňuje balíky spolu s ich konfiguračnými súbormi\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   Aktualizuje všetky balíky alebo len určené\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              Vykoná kompletnú aktualizáciu verzie systému\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   Vráti poslednú transakciu pomocou snímky pred transakciou\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  Vráti poslednú transakciu pomocou snímky pred transakciou\n\n",
     "{}Query Commands:{}\n": "{}Príkazy dopytov:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      Prehľadáva index balíkov (podporuje -p <strana>)\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       Zobrazí pôvod, verziu a SHA256 balíka\n",

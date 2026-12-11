@@ -16,7 +16,7 @@
     "  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n": "  {}purge{}         <pkgs...>   パッケージを設定ファイルごと削除します\n",
     "  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n": "  {}upgrade{}       <pkgs...>   すべてのパッケージ、または指定したパッケージのみをアップグレードします\n",
     "  {}dist-upgrade{}              Perform a full system release upgrade\n": "  {}dist-upgrade{}              システムのフルリリースアップグレードを実行します\n",
-    "  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                   トランザクション前のスナップショットを使って直前のトランザクションを元に戻します\n\n",
+    "  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n": "  {}rollback{}                  トランザクション前のスナップショットを使って直前のトランザクションを元に戻します\n\n",
     "{}Query Commands:{}\n": "{}問い合わせコマンド:{}\n",
     "  {}search{}        <term>      Search the package index (supports -p <page>)\n": "  {}search{}        <term>      パッケージインデックスを検索します（-p <ページ> 対応）\n",
     "  {}info{}          <pkg>       Show package origin, version and SHA256\n": "  {}info{}          <pkg>       パッケージの提供元・バージョン・SHA256 を表示します\n",
