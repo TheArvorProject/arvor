@@ -2030,7 +2030,7 @@ void show_help() {
     tprint("  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n", kTx, kReset);
     tprint("  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n", kTx, kReset);
     tprint("  {}dist-upgrade{}              Perform a full system release upgrade\n", kTx, kReset);
-    tprint("  {}rollback{}                   Revert the last transaction using its pre-transaction snapshot\n\n", kTx, kReset);
+    tprint("  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n", kTx, kReset);
 
     tprint("{}Query Commands:{}\n", kHdr, kReset);
     tprint("  {}search{}        <term>      Search the package index (supports -p <page>)\n", kQx, kReset);
