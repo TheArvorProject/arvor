@@ -4703,18 +4703,19 @@ bool confirm_transaction_plan(const std::string& action,
     constexpr std::string_view kReset = "\033[0m";
 
     const bool is_removal_action = (action == "remove" || action == "purge");
-    std::string verb = "installed";
-    if (is_removal_action) {
-        verb = "removed";
-    } else if (action == "upgrade" || action == "dist-upgrade") {
-        verb = "upgraded";
-    } else if (g_force_reinstall) {
-        verb = "reinstalled";
-    }
 
     const std::vector<PlannedPackageChange>& main_set = is_removal_action ? removals : installs;
     if (!main_set.empty()) {
-        tprint("{}The following packages will be {}:{}\n", kYellow, verb, kReset);
+        // Full sentences (not "will be {}") so each language can inflect the verb correctly.
+        if (is_removal_action) {
+            tprint("{}The following packages will be removed:{}\n", kYellow, kReset);
+        } else if (action == "upgrade" || action == "dist-upgrade") {
+            tprint("{}The following packages will be upgraded:{}\n", kYellow, kReset);
+        } else if (g_force_reinstall) {
+            tprint("{}The following packages will be reinstalled:{}\n", kYellow, kReset);
+        } else {
+            tprint("{}The following packages will be installed:{}\n", kYellow, kReset);
+        }
         print_wrapped_package_list(main_set, kGreen);
     }
     if (!is_removal_action && !removals.empty()) {
