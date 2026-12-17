@@ -720,8 +720,9 @@ namespace {
 constexpr std::string_view kWeldVersion = "6.4.0";
 constexpr std::string_view kSnapLvName = "weld";
 constexpr std::string_view kTreeRoot = "/nsm/weld/root";
-constexpr std::string_view kNfTreeBin = "/usr/bin/nsm";
-constexpr std::string_view kAutoSnapDir = "/nsm/snapshots/auto";
+constexpr std::string_view kGslsmBin = "/usr/bin/gslsm";
+constexpr std::string_view kGslsmSnapshotsDir = "/.gslsm/snapshots";
+constexpr std::string_view kGslsmMetaName = "meta";
 
 constexpr std::string_view kWeldEtcDir = "/etc/weld";
 constexpr std::string_view kWeldSourcesFile = "/etc/weld/sources.list";
@@ -739,8 +740,8 @@ constexpr std::size_t kWeldMaxMetadataSize = 8ULL * 1024 * 1024;
 constexpr std::size_t kWeldMaxDownloadSize = 1024ULL * 1024 * 1024;
 
 const std::string g_tree_root{kTreeRoot};
-const std::string g_nf_tree_bin{kNfTreeBin};
-const std::string g_auto_snap_dir{kAutoSnapDir};
+const std::string g_gslsm_bin{kGslsmBin};
+const std::string g_gslsm_snapshots_dir{kGslsmSnapshotsDir};
 const std::string g_weld_etc_dir{kWeldEtcDir};
 const std::string g_weld_sources_file{kWeldSourcesFile};
 const std::string g_weld_sources_dir{kWeldSourcesDir};
@@ -2007,8 +2008,29 @@ std::vector<WeldRepoMetadata> load_cached_weld_metadata();
 void release_system_locks();
 bool check_system_locks(bool quiet = false);
 
-bool nf_tree_available() {
-    return access(g_nf_tree_bin.c_str(), X_OK) == 0;
+bool gslsm_available() {
+    return access(g_gslsm_bin.c_str(), X_OK) == 0;
+}
+
+// Mirrors the name rules enforced by gslsm (valid_snap_name): at most 64
+// characters from [A-Za-z0-9.+_-] and no leading '-'.
+bool is_valid_gslsm_snapshot_name(std::string_view name) {
+    if (name.empty() || name.size() > 64) return false;
+    if (name.front() == '-') return false;
+    if (name == "." || name == "..") return false;
+    for (char c : name) {
+        if (std::isalnum(static_cast<unsigned char>(c))) continue;
+        if (c == '.' || c == '_' || c == '+' || c == '-') continue;
+        return false;
+    }
+    return true;
+}
+
+// Weld transaction snapshots are created through gslsm with the name
+// "weld-<base>-<epoch>" so they are tracked with their origin volume,
+// show up in 'gslsm list' and sort chronologically.
+std::string make_gslsm_snapshot_name(const std::string& base) {
+    return "weld-" + base + "-" + std::to_string(std::time(nullptr));
 }
 
 void show_help() {
@@ -2232,8 +2254,12 @@ void apply_strict_resource_limits() {
 
 bool create_snapshot(const std::string& name) {
     if (name.empty() || name.find('/') != std::string::npos) return false;
-    if (nf_tree_available()) {
-        if (exec_argv_devnull_out_checked({g_nf_tree_bin, "create", name}) == 0) return true;
+    if (gslsm_available()) {
+        const std::string snap_name = make_gslsm_snapshot_name(name);
+        if (is_valid_gslsm_snapshot_name(snap_name)) {
+            if (exec_argv_devnull_out_checked({g_gslsm_bin, "snapshot", snap_name}) == 0) return true;
+            log_warning(tformat("gslsm could not create snapshot {}; falling back to raw LVM.", snap_name));
+        }
     }
     std::string root_dev = get_root_device();
     std::string vg_name = get_vg_name(root_dev);
@@ -2498,26 +2524,50 @@ void setup_safety_handlers() {
 }
 
 std::string get_latest_snapshot(const std::string& prefix) {
-    DirPtr dir{opendir(g_auto_snap_dir.c_str())};
+    DirPtr dir{opendir(g_gslsm_snapshots_dir.c_str())};
     if (!dir) return {};
     std::vector<std::string> matches;
     for (struct dirent* entry = readdir(dir.get()); entry != nullptr;
          entry = readdir(dir.get())) {
         std::string name = entry->d_name;
-        if (name.starts_with(prefix)) matches.push_back(std::move(name));
+        if (!name.starts_with(prefix)) continue;
+        // gslsm keeps one metadata file per snapshot; skip anything else.
+        const std::string meta = g_gslsm_snapshots_dir + "/" + name + "/"
+                                 + std::string{kGslsmMetaName};
+        if (!path_is_regular_file(meta)) continue;
+        matches.push_back(std::move(name));
     }
     if (matches.empty()) return {};
     std::ranges::sort(matches);
     return matches.back();
 }
 
-void do_rollback(const std::string& prefix) {
-    if (!nf_tree_available()) return;
-    std::string root_snap = get_latest_snapshot("root-auto-" + prefix);
-    if (!root_snap.empty()) {
-        tprint("Rolling back to snapshot: {}\n", root_snap);
-        exec_argv_devnull_out({g_nf_tree_bin, "rollback", root_snap});
+bool rollback_snapshot_by_name(const std::string& snap_name) {
+    if (!is_safe_argument(snap_name)) {
+        log_error("refusing to roll back a snapshot with an unsafe name.");
+        return false;
     }
+    if (!gslsm_available()) {
+        log_error(tformat("gslsm is required for rollback but was not found at {}.", g_gslsm_bin));
+        return false;
+    }
+    // gslsm prints its own progress and the "Reboot Required" note.
+    if (exec_argv({g_gslsm_bin, "rollback", snap_name}) != 0) {
+        log_error(tformat("gslsm failed to roll back snapshot {}.", snap_name));
+        return false;
+    }
+    return true;
+}
+
+void do_rollback(const std::string& prefix) {
+    std::string root_snap = get_latest_snapshot("weld-" + prefix + "-");
+    if (root_snap.empty()) {
+        log_error(tformat("no snapshot with prefix 'weld-{}-' found in {}.",
+                          prefix, g_gslsm_snapshots_dir));
+        return;
+    }
+    tprint("Rolling back to snapshot: {}\n", root_snap);
+    rollback_snapshot_by_name(root_snap);
 }
 
 std::string render_sync_progress(int percentage, const std::string& label) {
@@ -5650,12 +5700,12 @@ void release_system_locks() {
 
 void do_transaction_rollback() {
     tprint("Querying available recovery snapshots for rollback...\n");
-    std::string latest_snap = get_latest_snapshot("apt-pre");
+    std::string latest_snap = get_latest_snapshot("weld-apt-pre-");
     if (latest_snap.empty()) {
         latest_snap = get_latest_snapshot("root-auto");
     }
     if (latest_snap.empty()) {
-        log_error(tformat("no automatic pre-transaction snapshots found in {}.", g_auto_snap_dir));
+        log_error(tformat("no automatic pre-transaction snapshots found in {}.", g_gslsm_snapshots_dir));
         tprint("Hint: You can use 'arvorctl rollback b' to restore to the last boot snapshot.\n");
         return;
     }
@@ -5664,7 +5714,7 @@ void do_transaction_rollback() {
     std::string confirm;
     std::getline(std::cin, confirm);
     if (confirm.empty() || confirm == "y" || confirm == "Y") {
-        do_rollback("apt-pre");
+        rollback_snapshot_by_name(latest_snap);
     } else {
         tprint("Rollback cancelled.\n");
     }
