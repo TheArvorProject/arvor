@@ -45,9 +45,6 @@ class _ComboFixer:
 SIMULATE = "--simulate" in sys.argv
 
 FILES = [
-    "/usr/bin/nsm",
-    "/usr/bin/weld",
-    "/usr/share/nextferret/credits",
     "/etc/weld/sources.list",
     "/usr/bin/nflxs",
     "/usr/bin/nsmd_start",
