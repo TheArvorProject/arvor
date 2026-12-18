@@ -1,3 +1,4 @@
+#include <wpe/wpe.h>
 #include <wpe/webkit.h>
 #include <jsc/jsc.h>
 
@@ -592,8 +593,15 @@ int main(int argc, char **argv) {
         g_error("failed to register script message handler 'squinix'");
     g_signal_connect(ucm, "script-message-received::squinix", G_CALLBACK(handle_message), nullptr);
 
+    // FIX: Create and assign the WPE view backend, which is strictly required in WPE WebKit
+    WebKitWebViewBackend *backend = webkit_web_view_backend_new(wpe_view_backend_create(), nullptr, nullptr);
+    
     g_view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
-        "user-content-manager", ucm, nullptr));
+        "user-content-manager", ucm,
+        "web-view-backend", backend,
+        nullptr));
+    g_object_unref(backend);
+
     WebKitSettings *st = webkit_web_view_get_settings(g_view);
     webkit_settings_set_enable_write_console_messages_to_stdout(st, TRUE);
     webkit_settings_set_enable_developer_extras(st, TRUE);
