@@ -1333,9 +1333,6 @@ static void on_title(GObject*, GParamSpec*, gpointer) {
     if (t && *t && wv) if (WPEToplevel* tl = wpe_view_get_toplevel(wv)) wpe_toplevel_set_title(tl, t);
 }
 #endif
-#if SQX_USE_FDO
-static void on_title_fdo(GObject*, GParamSpec*, gpointer) { sqxw::set_title(webkit_web_view_get_title(G.view)); }
-#endif
 static void on_close(WebKitWebView*, gpointer) { if (!G.installing) g_main_loop_quit(G.loop); }
 #if SQUINIX_WPE_PLATFORM
 static void on_display_disconnected(WPEDisplay*, GError*, gpointer) { g_main_loop_quit(G.loop); }
@@ -1786,7 +1783,7 @@ static struct wpe_view_backend* create(bool windowed) {
 
     if (!wpe_fdo_initialize_for_egl_display(W.edpy)) { fail("wpe_fdo_initialize_for_egl_display() failed."); return nullptr; }
     static wpe_view_backend_exportable_fdo_egl_client client{};
-    client.export_egl_image = on_egl_image;
+    client.export_fdo_egl_image = on_egl_image;  // the non-deprecated one (takes wpe_fdo_egl_exported_image*)
     client.export_shm_buffer = on_shm_buffer;
     W.exportable = wpe_view_backend_exportable_fdo_egl_create(&client, nullptr, (uint32_t)W.w, (uint32_t)W.h);
     if (!W.exportable) { fail("could not create the WPE exportable view backend."); return nullptr; }
@@ -1811,6 +1808,8 @@ static void set_title(const char* t) {
 }
 
 }  // namespace sqxw
+
+static void on_title_fdo(GObject*, GParamSpec*, gpointer) { sqxw::set_title(webkit_web_view_get_title(G.view)); }
 #endif
 
 static void usage() {
