@@ -1,7 +1,54 @@
+#define SQX_CAT_(a, b) a##b
+#define SQX_CAT(a, b) SQX_CAT_(a, b)
+#define SQX_BACKEND_IS_fdo 1
+#define SQX_BACKEND_IS_integrated 2
+#if defined(backend)
+#  if SQX_CAT(SQX_BACKEND_IS_, backend) == 1
+#    define SQX_USE_FDO 1
+#  elif SQX_CAT(SQX_BACKEND_IS_, backend) == 2
+#    define SQX_USE_INTEGRATED 1
+#  else
+#    error "-Dbackend must be 'fdo' or 'integrated'"
+#  endif
+#  undef backend
+#elif defined(squinix_disable_platform)
+#  define SQX_USE_FDO 1
+#endif
+#if defined(SQX_USE_FDO) || defined(SQX_USE_INTEGRATED)
+#  define SQUINIX_WPE_PLATFORM 0
+#else
+#  define SQUINIX_WPE_PLATFORM 1
+#endif
+#ifndef SQX_USE_FDO
+#  define SQX_USE_FDO 0
+#endif
+#ifndef SQX_USE_INTEGRATED
+#  define SQX_USE_INTEGRATED 0
+#endif
+
 #include <glib.h>
 #include <gio/gio.h>
 #include <wpe/webkit.h>
+#include <wpe/wpe.h>
+
+#if SQUINIX_WPE_PLATFORM
 #include <wpe/wpe-platform.h>
+#endif
+
+#if SQX_USE_FDO
+#include <wpe/fdo.h>
+#include <wpe/fdo-egl.h>
+#include <wayland-client.h>
+#include <wayland-egl.h>
+#include <wayland-server-core.h>  // wl_shm_buffer_* (SHM frames exported by fdo)
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
+#include <GLES2/gl2ext.h>
+#include <xkbcommon/xkbcommon.h>
+#include <linux/input-event-codes.h>
+#include <sys/mman.h>
+#endif
 #include <nlohmann/json.hpp>
 
 #include <arpa/inet.h>
@@ -1279,19 +1326,505 @@ static gboolean on_policy(WebKitWebView*, WebKitPolicyDecision* d, WebKitPolicyD
     }
     return FALSE;
 }
+#if SQUINIX_WPE_PLATFORM
 static void on_title(GObject*, GParamSpec*, gpointer) {
     const char* t = webkit_web_view_get_title(G.view);
     WPEView* wv = webkit_web_view_get_wpe_view(G.view);
     if (t && *t && wv) if (WPEToplevel* tl = wpe_view_get_toplevel(wv)) wpe_toplevel_set_title(tl, t);
 }
+#endif
+#if SQX_USE_FDO
+static void on_title_fdo(GObject*, GParamSpec*, gpointer) { sqxw::set_title(webkit_web_view_get_title(G.view)); }
+#endif
 static void on_close(WebKitWebView*, gpointer) { if (!G.installing) g_main_loop_quit(G.loop); }
+#if SQUINIX_WPE_PLATFORM
 static void on_display_disconnected(WPEDisplay*, GError*, gpointer) { g_main_loop_quit(G.loop); }
+#endif
+#if SQX_USE_INTEGRATED
+static void destroy_wpe_backend(gpointer p) {
+    wpe_view_backend_destroy(static_cast<struct wpe_view_backend*>(p));
+}
+#endif
+
+#if SQX_USE_FDO
+// ---------------------------------------------------------------------------
+// WPEBackend-fdo presenter: a minimal Wayland client (xdg-shell + EGL/GLES2)
+// that shows the frames exported by WPE and forwards pointer/keyboard input.
+// xdg-shell is declared by hand below so the installer stays a single .cpp
+// with no wayland-scanner step.
+// ---------------------------------------------------------------------------
+namespace sqxw {
+
+// ---- xdg-shell (v1 subset): interface tables --------------------------------
+static const wl_interface* kNoTypes[4] = {nullptr, nullptr, nullptr, nullptr};
+static wl_interface xdg_wm_base_if, xdg_surface_if, xdg_toplevel_if;
+
+static const wl_interface* kTypesGetXdgSurface[2] = {&xdg_surface_if, &wl_surface_interface};
+static const wl_interface* kTypesGetToplevel[1] = {&xdg_toplevel_if};
+static const wl_interface* kTypesSetParent[1] = {&xdg_toplevel_if};
+static const wl_interface* kTypesSetFullscreen[1] = {&wl_output_interface};
+
+static const wl_message kWmBaseReq[] = {
+    {"destroy", "", kNoTypes}, {"create_positioner", "n", kNoTypes},
+    {"get_xdg_surface", "no", kTypesGetXdgSurface}, {"pong", "u", kNoTypes}};
+static const wl_message kWmBaseEv[] = {{"ping", "u", kNoTypes}};
+static const wl_message kXSurfaceReq[] = {
+    {"destroy", "", kNoTypes}, {"get_toplevel", "n", kTypesGetToplevel}, {"get_popup", "n?oo", kNoTypes},
+    {"set_window_geometry", "iiii", kNoTypes}, {"ack_configure", "u", kNoTypes}};
+static const wl_message kXSurfaceEv[] = {{"configure", "u", kNoTypes}};
+static const wl_message kToplevelReq[] = {
+    {"destroy", "", kNoTypes}, {"set_parent", "?o", kTypesSetParent}, {"set_title", "s", kNoTypes},
+    {"set_app_id", "s", kNoTypes}, {"show_window_menu", "ouii", kNoTypes}, {"move", "ou", kNoTypes},
+    {"resize", "ouu", kNoTypes}, {"set_max_size", "ii", kNoTypes}, {"set_min_size", "ii", kNoTypes},
+    {"set_maximized", "", kNoTypes}, {"unset_maximized", "", kNoTypes},
+    {"set_fullscreen", "?o", kTypesSetFullscreen}, {"unset_fullscreen", "", kNoTypes},
+    {"set_minimized", "", kNoTypes}};
+static const wl_message kToplevelEv[] = {{"configure", "iia", kNoTypes}, {"close", "", kNoTypes}};
+
+static void init_xdg_interfaces() {
+    xdg_wm_base_if = {"xdg_wm_base", 1, 4, kWmBaseReq, 1, kWmBaseEv};
+    xdg_surface_if = {"xdg_surface", 1, 5, kXSurfaceReq, 1, kXSurfaceEv};
+    xdg_toplevel_if = {"xdg_toplevel", 1, 14, kToplevelReq, 2, kToplevelEv};
+}
+
+// Event listeners for the hand-declared xdg objects (same layout the generated
+// xdg_*_listener structs would have).
+struct XdgWmBaseListener { void (*ping)(void*, wl_proxy*, uint32_t); };
+struct XdgSurfaceListener { void (*configure)(void*, wl_proxy*, uint32_t); };
+struct XdgToplevelListener {
+    void (*configure)(void*, wl_proxy*, int32_t, int32_t, wl_array*);
+    void (*close)(void*, wl_proxy*);
+};
+
+// ---- state ------------------------------------------------------------------
+struct Win {
+    wl_display* dpy = nullptr;
+    wl_registry* reg = nullptr;
+    wl_compositor* comp = nullptr;
+    wl_seat* seat = nullptr;
+    wl_proxy* wm = nullptr;
+    wl_surface* surf = nullptr;
+    wl_proxy* xsurf = nullptr;
+    wl_proxy* top = nullptr;
+    wl_egl_window* egl_win = nullptr;
+    wl_pointer* ptr = nullptr;
+    wl_keyboard* kbd = nullptr;
+    int w = 1280, h = 800;
+    bool configured = false, fullscreen = true;
+
+    EGLDisplay edpy = EGL_NO_DISPLAY;
+    EGLContext ectx = EGL_NO_CONTEXT;
+    EGLSurface esurf = EGL_NO_SURFACE;
+    GLuint prog = 0, tex = 0;
+    GLint loc_pos = -1, loc_uv = -1, loc_tex = -1, loc_swap = -1;
+    PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_target = nullptr;
+
+    wpe_view_backend_exportable_fdo* exportable = nullptr;
+    wpe_fdo_egl_exported_image* cur_image = nullptr;
+
+    xkb_context* xkb = nullptr;
+    xkb_keymap* keymap = nullptr;
+    xkb_state* xstate = nullptr;
+    uint32_t mods = 0, btn_mask = 0;
+    int px = 0, py = 0;
+    int32_t rep_rate = 25, rep_delay = 600;
+    uint32_t rep_key = 0;
+    guint rep_src = 0;
+};
+static Win W;
+
+static struct wpe_view_backend* backend_of() { return wpe_view_backend_exportable_fdo_get_view_backend(W.exportable); }
+static uint32_t now_ms() { return (uint32_t)(g_get_monotonic_time() / 1000); }
+
+// ---- GL ---------------------------------------------------------------------
+static GLuint compile(GLenum type, const char* src) {
+    GLuint s = glCreateShader(type);
+    glShaderSource(s, 1, &src, nullptr);
+    glCompileShader(s);
+    GLint ok = 0;
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[512] = {0};
+        glGetShaderInfoLog(s, sizeof log - 1, nullptr, log);
+        fprintf(stderr, "squinix-installer: shader error: %s\n", log);
+        glDeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+static bool init_gl() {
+    static const char* vs =
+        "attribute vec2 pos; attribute vec2 uv; varying vec2 v;\n"
+        "void main(){ gl_Position = vec4(pos, 0.0, 1.0); v = uv; }\n";
+    static const char* fs =
+        "precision mediump float; varying vec2 v; uniform sampler2D tex; uniform float swap_rb;\n"
+        "void main(){ vec4 c = texture2D(tex, v); gl_FragColor = swap_rb > 0.5 ? vec4(c.b, c.g, c.r, 1.0) : vec4(c.rgb, 1.0); }\n";
+    GLuint v = compile(GL_VERTEX_SHADER, vs), f = compile(GL_FRAGMENT_SHADER, fs);
+    if (!v || !f) return false;
+    W.prog = glCreateProgram();
+    glAttachShader(W.prog, v);
+    glAttachShader(W.prog, f);
+    glLinkProgram(W.prog);
+    GLint ok = 0;
+    glGetProgramiv(W.prog, GL_LINK_STATUS, &ok);
+    if (!ok) return false;
+    glDeleteShader(v);
+    glDeleteShader(f);
+    W.loc_pos = glGetAttribLocation(W.prog, "pos");
+    W.loc_uv = glGetAttribLocation(W.prog, "uv");
+    W.loc_tex = glGetUniformLocation(W.prog, "tex");
+    W.loc_swap = glGetUniformLocation(W.prog, "swap_rb");
+    glGenTextures(1, &W.tex);
+    glBindTexture(GL_TEXTURE_2D, W.tex);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    W.image_target = reinterpret_cast<PFNGLEGLIMAGETARGETTEXTURE2DOESPROC>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+    return W.image_target != nullptr;
+}
+static void present(bool swap_rb) {
+    glViewport(0, 0, W.w, W.h);
+    glClearColor(1.f, 1.f, 1.f, 1.f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glUseProgram(W.prog);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, W.tex);
+    glUniform1i(W.loc_tex, 0);
+    glUniform1f(W.loc_swap, swap_rb ? 1.f : 0.f);
+    static const GLfloat quad[] = {-1.f, -1.f, 0.f, 1.f,  1.f, -1.f, 1.f, 1.f,  -1.f, 1.f, 0.f, 0.f,  1.f, 1.f, 1.f, 0.f};
+    glVertexAttribPointer((GLuint)W.loc_pos, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), quad);
+    glVertexAttribPointer((GLuint)W.loc_uv, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), quad + 2);
+    glEnableVertexAttribArray((GLuint)W.loc_pos);
+    glEnableVertexAttribArray((GLuint)W.loc_uv);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    glDisableVertexAttribArray((GLuint)W.loc_pos);
+    glDisableVertexAttribArray((GLuint)W.loc_uv);
+    eglSwapBuffers(W.edpy, W.esurf);
+}
+
+// ---- frames exported by WPEBackend-fdo -------------------------------------
+static void on_egl_image(void*, wpe_fdo_egl_exported_image* img) {
+    glBindTexture(GL_TEXTURE_2D, W.tex);
+    W.image_target(GL_TEXTURE_2D, (GLeglImageOES)wpe_fdo_egl_exported_image_get_egl_image(img));
+    present(false);
+    if (W.cur_image) wpe_view_backend_exportable_fdo_egl_dispatch_release_exported_image(W.exportable, W.cur_image);
+    W.cur_image = img;
+    wpe_view_backend_exportable_fdo_dispatch_frame_complete(W.exportable);
+}
+static void on_shm_buffer(void*, wpe_fdo_shm_exported_buffer* buf) {
+    wl_shm_buffer* sb = wpe_fdo_shm_exported_buffer_get_shm_buffer(buf);
+    int32_t bw = wl_shm_buffer_get_width(sb), bh = wl_shm_buffer_get_height(sb), stride = wl_shm_buffer_get_stride(sb);
+    wl_shm_buffer_begin_access(sb);
+    const uint8_t* data = static_cast<const uint8_t*>(wl_shm_buffer_get_data(sb));
+    std::vector<uint8_t> packed;
+    if (stride != bw * 4) {
+        packed.resize((size_t)bw * 4 * bh);
+        for (int32_t y = 0; y < bh; y++) memcpy(&packed[(size_t)y * bw * 4], data + (size_t)y * stride, (size_t)bw * 4);
+        data = packed.data();
+    }
+    glBindTexture(GL_TEXTURE_2D, W.tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, bw, bh, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+    wl_shm_buffer_end_access(sb);
+    present(true);  // wl_shm ARGB8888 is B,G,R,A in memory
+    wpe_view_backend_exportable_fdo_dispatch_release_shm_exported_buffer(W.exportable, buf);
+    wpe_view_backend_exportable_fdo_dispatch_frame_complete(W.exportable);
+}
+
+// ---- xdg-shell events -------------------------------------------------------
+static void apply_size(int w, int h) {
+    if (w <= 0 || h <= 0 || (w == W.w && h == W.h)) return;
+    W.w = w;
+    W.h = h;
+    if (W.egl_win) wl_egl_window_resize(W.egl_win, w, h, 0, 0);
+    if (W.exportable) wpe_view_backend_dispatch_set_size(backend_of(), (uint32_t)w, (uint32_t)h);
+}
+static void wm_ping(void*, wl_proxy* wm, uint32_t serial) {
+    wl_proxy_marshal_flags(wm, 3, nullptr, wl_proxy_get_version(wm), 0, serial);
+}
+static void xsurface_configure(void*, wl_proxy* xs, uint32_t serial) {
+    wl_proxy_marshal_flags(xs, 4, nullptr, wl_proxy_get_version(xs), 0, serial);  // ack_configure
+    W.configured = true;
+}
+static void top_configure(void*, wl_proxy*, int32_t w, int32_t h, wl_array*) { apply_size(w, h); }
+static void top_close(void*, wl_proxy*) { if (!G.installing) g_main_loop_quit(G.loop); }
+
+// ---- keyboard ---------------------------------------------------------------
+static void send_key(uint32_t xkb_code, bool pressed, uint32_t time) {
+    if (!W.xstate) return;
+    wpe_input_keyboard_event ev{};
+    ev.time = time;
+    ev.key_code = xkb_state_key_get_one_sym(W.xstate, xkb_code);
+    ev.hardware_key_code = xkb_code;
+    ev.pressed = pressed;
+    ev.modifiers = W.mods;
+    wpe_view_backend_dispatch_keyboard_event(backend_of(), &ev);
+}
+static void stop_repeat() {
+    if (W.rep_src) { g_source_remove(W.rep_src); W.rep_src = 0; }
+    W.rep_key = 0;
+}
+static gboolean repeat_tick(gpointer) {
+    if (W.rep_key) send_key(W.rep_key, true, now_ms());
+    return G_SOURCE_CONTINUE;
+}
+static gboolean repeat_first(gpointer) {
+    if (W.rep_key) send_key(W.rep_key, true, now_ms());
+    W.rep_src = g_timeout_add((guint)std::max(1, 1000 / std::max(1, (int)W.rep_rate)), repeat_tick, nullptr);
+    return G_SOURCE_REMOVE;
+}
+static void kb_keymap(void*, wl_keyboard*, uint32_t format, int32_t fd, uint32_t size) {
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1) { close(fd); return; }
+    void* map = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (map == MAP_FAILED) return;
+    xkb_keymap* km = xkb_keymap_new_from_string(W.xkb, static_cast<const char*>(map), XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    munmap(map, size);
+    if (!km) return;
+    if (W.xstate) xkb_state_unref(W.xstate);
+    if (W.keymap) xkb_keymap_unref(W.keymap);
+    W.keymap = km;
+    W.xstate = xkb_state_new(km);
+}
+static void kb_enter(void*, wl_keyboard*, uint32_t, wl_surface*, wl_array*) {}
+static void kb_leave(void*, wl_keyboard*, uint32_t, wl_surface*) { stop_repeat(); }
+static void kb_key(void*, wl_keyboard*, uint32_t, uint32_t time, uint32_t key, uint32_t state) {
+    uint32_t code = key + 8;  // evdev -> xkb keycode
+    bool pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    send_key(code, pressed, time);
+    if (pressed) {
+        if (W.keymap && W.rep_rate > 0 && xkb_keymap_key_repeats(W.keymap, code)) {
+            stop_repeat();
+            W.rep_key = code;
+            W.rep_src = g_timeout_add((guint)std::max(0, (int)W.rep_delay), repeat_first, nullptr);
+        }
+    } else if (W.rep_key == code) {
+        stop_repeat();
+    }
+}
+static void kb_modifiers(void*, wl_keyboard*, uint32_t, uint32_t dep, uint32_t lat, uint32_t lock, uint32_t grp) {
+    if (!W.xstate) return;
+    xkb_state_update_mask(W.xstate, dep, lat, lock, 0, 0, grp);
+    uint32_t m = 0;
+    auto on = [&](const char* name) { return xkb_state_mod_name_is_active(W.xstate, name, XKB_STATE_MODS_EFFECTIVE) > 0; };
+    if (on(XKB_MOD_NAME_CTRL)) m |= wpe_input_keyboard_modifier_control;
+    if (on(XKB_MOD_NAME_SHIFT)) m |= wpe_input_keyboard_modifier_shift;
+    if (on(XKB_MOD_NAME_ALT)) m |= wpe_input_keyboard_modifier_alt;
+    if (on(XKB_MOD_NAME_LOGO)) m |= wpe_input_keyboard_modifier_meta;
+    W.mods = m;
+}
+static void kb_repeat_info(void*, wl_keyboard*, int32_t rate, int32_t delay) { W.rep_rate = rate; W.rep_delay = delay; }
+
+// ---- pointer ----------------------------------------------------------------
+static void send_pointer(wpe_input_pointer_event_type type, uint32_t time, uint32_t button, uint32_t state) {
+    wpe_input_pointer_event ev{};
+    ev.type = type;
+    ev.time = time;
+    ev.x = W.px;
+    ev.y = W.py;
+    ev.button = button;
+    ev.state = state;
+    ev.modifiers = W.mods | W.btn_mask;
+    wpe_view_backend_dispatch_pointer_event(backend_of(), &ev);
+}
+static void ptr_enter(void*, wl_pointer*, uint32_t, wl_surface*, wl_fixed_t x, wl_fixed_t y) {
+    W.px = wl_fixed_to_int(x);
+    W.py = wl_fixed_to_int(y);
+    send_pointer(wpe_input_pointer_event_type_motion, now_ms(), 0, 0);
+}
+static void ptr_leave(void*, wl_pointer*, uint32_t, wl_surface*) {}
+static void ptr_motion(void*, wl_pointer*, uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    W.px = wl_fixed_to_int(x);
+    W.py = wl_fixed_to_int(y);
+    send_pointer(wpe_input_pointer_event_type_motion, time, 0, 0);
+}
+static void ptr_button(void*, wl_pointer*, uint32_t, uint32_t time, uint32_t button, uint32_t state) {
+    if (button < BTN_MOUSE) return;
+    uint32_t idx = button - BTN_MOUSE;  // 0 left, 1 right, 2 middle
+    bool down = state == WL_POINTER_BUTTON_STATE_PRESSED;
+    if (idx < 5) {
+        uint32_t bit = (uint32_t)wpe_input_pointer_modifier_button1 << idx;
+        if (down) W.btn_mask |= bit; else W.btn_mask &= ~bit;
+    }
+    send_pointer(wpe_input_pointer_event_type_button, time, idx + 1, down ? 1 : 0);
+}
+static void ptr_axis(void*, wl_pointer*, uint32_t time, uint32_t axis, wl_fixed_t value) {
+    if (value == 0) return;
+    wpe_input_axis_event ev{};
+    ev.type = wpe_input_axis_event_type_motion;
+    ev.time = time;
+    ev.x = W.px;
+    ev.y = W.py;
+    ev.axis = axis;
+    ev.value = value > 0 ? -1 : 1;
+    ev.modifiers = W.mods;
+    wpe_view_backend_dispatch_axis_event(backend_of(), &ev);
+}
+static void ptr_frame(void*, wl_pointer*) {}
+static void ptr_axis_source(void*, wl_pointer*, uint32_t) {}
+static void ptr_axis_stop(void*, wl_pointer*, uint32_t, uint32_t) {}
+static void ptr_axis_discrete(void*, wl_pointer*, uint32_t, int32_t) {}
+
+static void seat_caps(void*, wl_seat* seat, uint32_t caps) {
+    static wl_pointer_listener pl{};
+    static wl_keyboard_listener kl{};
+    pl.enter = ptr_enter; pl.leave = ptr_leave; pl.motion = ptr_motion; pl.button = ptr_button; pl.axis = ptr_axis;
+    pl.frame = ptr_frame; pl.axis_source = ptr_axis_source; pl.axis_stop = ptr_axis_stop; pl.axis_discrete = ptr_axis_discrete;
+    kl.keymap = kb_keymap; kl.enter = kb_enter; kl.leave = kb_leave; kl.key = kb_key; kl.modifiers = kb_modifiers;
+    kl.repeat_info = kb_repeat_info;
+    if ((caps & WL_SEAT_CAPABILITY_POINTER) && !W.ptr) {
+        W.ptr = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(W.ptr, &pl, nullptr);
+    }
+    if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !W.kbd) {
+        W.kbd = wl_seat_get_keyboard(seat);
+        wl_keyboard_add_listener(W.kbd, &kl, nullptr);
+    }
+}
+static void seat_name(void*, wl_seat*, const char*) {}
+
+// ---- registry ---------------------------------------------------------------
+static void reg_global(void*, wl_registry* reg, uint32_t name, const char* iface, uint32_t ver) {
+    if (!strcmp(iface, "wl_compositor")) {
+        W.comp = static_cast<wl_compositor*>(wl_registry_bind(reg, name, &wl_compositor_interface, std::min(ver, 4u)));
+    } else if (!strcmp(iface, "wl_seat")) {
+        W.seat = static_cast<wl_seat*>(wl_registry_bind(reg, name, &wl_seat_interface, std::min(ver, 5u)));
+        static wl_seat_listener sl{};
+        sl.capabilities = seat_caps;
+        sl.name = seat_name;
+        wl_seat_add_listener(W.seat, &sl, nullptr);
+    } else if (!strcmp(iface, "xdg_wm_base")) {
+        W.wm = static_cast<wl_proxy*>(wl_registry_bind(reg, name, &xdg_wm_base_if, 1));
+        static XdgWmBaseListener wl{wm_ping};
+        wl_proxy_add_listener(W.wm, reinterpret_cast<void (**)(void)>(&wl), nullptr);
+    }
+}
+static void reg_remove(void*, wl_registry*, uint32_t) {}
+
+// ---- wl_display -> GLib main loop ------------------------------------------
+struct WlSource { GSource base; GPollFD pfd; };
+static gboolean src_prepare(GSource*, gint* timeout) {
+    *timeout = -1;
+    wl_display_dispatch_pending(W.dpy);
+    wl_display_flush(W.dpy);
+    return FALSE;
+}
+static gboolean src_check(GSource* s) {
+    return (reinterpret_cast<WlSource*>(s)->pfd.revents & (G_IO_IN | G_IO_ERR | G_IO_HUP)) != 0;
+}
+static gboolean src_dispatch(GSource* s, GSourceFunc, gpointer) {
+    auto* ws = reinterpret_cast<WlSource*>(s);
+    if (ws->pfd.revents & (G_IO_ERR | G_IO_HUP)) { g_main_loop_quit(G.loop); return G_SOURCE_REMOVE; }
+    if ((ws->pfd.revents & G_IO_IN) && wl_display_dispatch(W.dpy) < 0) { g_main_loop_quit(G.loop); return G_SOURCE_REMOVE; }
+    wl_display_flush(W.dpy);
+    return G_SOURCE_CONTINUE;
+}
+static GSourceFuncs kSrcFuncs = {src_prepare, src_check, src_dispatch, nullptr, nullptr, nullptr};
+
+// ---- setup ------------------------------------------------------------------
+static EGLDisplay get_egl_display() {
+    auto getPlatformDisplay = reinterpret_cast<PFNEGLGETPLATFORMDISPLAYEXTPROC>(eglGetProcAddress("eglGetPlatformDisplayEXT"));
+    if (getPlatformDisplay) {
+        EGLDisplay d = getPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, W.dpy, nullptr);
+        if (d != EGL_NO_DISPLAY) return d;
+    }
+    return eglGetDisplay(reinterpret_cast<EGLNativeDisplayType>(W.dpy));
+}
+static bool fail(const char* msg) {
+    fprintf(stderr, "squinix-installer: %s\n", msg);
+    return false;
+}
+
+// Returns the wpe_view_backend, or nullptr (error already printed).
+static struct wpe_view_backend* create(bool windowed) {
+    W.fullscreen = !windowed;
+    init_xdg_interfaces();
+    W.dpy = wl_display_connect(nullptr);
+    if (!W.dpy) { fail("could not connect to a Wayland compositor. Run the installer inside one (e.g. `cage -- squinix-installer`)."); return nullptr; }
+    W.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    W.reg = wl_display_get_registry(W.dpy);
+    static wl_registry_listener rl{};
+    rl.global = reg_global;
+    rl.global_remove = reg_remove;
+    wl_registry_add_listener(W.reg, &rl, nullptr);
+    wl_display_roundtrip(W.dpy);
+    wl_display_roundtrip(W.dpy);  // seat capabilities
+    if (!W.comp || !W.wm) { fail("the Wayland compositor lacks wl_compositor or xdg_wm_base."); return nullptr; }
+
+    W.edpy = get_egl_display();
+    EGLint maj = 0, min = 0;
+    if (W.edpy == EGL_NO_DISPLAY || !eglInitialize(W.edpy, &maj, &min)) { fail("EGL initialisation failed."); return nullptr; }
+    eglBindAPI(EGL_OPENGL_ES_API);
+    const EGLint cfgAttr[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
+                              EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_NONE};
+    EGLConfig cfg = nullptr;
+    EGLint n = 0;
+    if (!eglChooseConfig(W.edpy, cfgAttr, &cfg, 1, &n) || n < 1) { fail("no suitable EGL config."); return nullptr; }
+    const EGLint ctxAttr[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    W.ectx = eglCreateContext(W.edpy, cfg, EGL_NO_CONTEXT, ctxAttr);
+    if (W.ectx == EGL_NO_CONTEXT) { fail("could not create a GLES2 context."); return nullptr; }
+
+    W.surf = wl_compositor_create_surface(W.comp);
+    W.xsurf = wl_proxy_marshal_flags(W.wm, 2, &xdg_surface_if, wl_proxy_get_version(W.wm), 0, nullptr, W.surf);
+    static XdgSurfaceListener xsl{xsurface_configure};
+    wl_proxy_add_listener(W.xsurf, reinterpret_cast<void (**)(void)>(&xsl), nullptr);
+    W.top = wl_proxy_marshal_flags(W.xsurf, 1, &xdg_toplevel_if, wl_proxy_get_version(W.xsurf), 0, nullptr);
+    static XdgToplevelListener tl{top_configure, top_close};
+    wl_proxy_add_listener(W.top, reinterpret_cast<void (**)(void)>(&tl), nullptr);
+    wl_proxy_marshal_flags(W.top, 2, nullptr, wl_proxy_get_version(W.top), 0, "Squinix Installer");  // set_title
+    wl_proxy_marshal_flags(W.top, 3, nullptr, wl_proxy_get_version(W.top), 0, "squinix-installer");  // set_app_id
+    if (W.fullscreen) wl_proxy_marshal_flags(W.top, 11, nullptr, wl_proxy_get_version(W.top), 0, nullptr);  // set_fullscreen
+    wl_surface_commit(W.surf);
+    for (int i = 0; i < 5 && !W.configured; i++) wl_display_roundtrip(W.dpy);
+
+    W.egl_win = wl_egl_window_create(W.surf, W.w, W.h);
+    W.esurf = eglCreateWindowSurface(W.edpy, cfg, reinterpret_cast<EGLNativeWindowType>(W.egl_win), nullptr);
+    if (W.esurf == EGL_NO_SURFACE || !eglMakeCurrent(W.edpy, W.esurf, W.esurf, W.ectx)) { fail("could not create the EGL window surface."); return nullptr; }
+    eglSwapInterval(W.edpy, 0);
+    if (!init_gl()) { fail("GLES2 setup failed (GL_OES_EGL_image is required)."); return nullptr; }
+
+    if (!wpe_fdo_initialize_for_egl_display(W.edpy)) { fail("wpe_fdo_initialize_for_egl_display() failed."); return nullptr; }
+    static wpe_view_backend_exportable_fdo_egl_client client{};
+    client.export_egl_image = on_egl_image;
+    client.export_shm_buffer = on_shm_buffer;
+    W.exportable = wpe_view_backend_exportable_fdo_egl_create(&client, nullptr, (uint32_t)W.w, (uint32_t)W.h);
+    if (!W.exportable) { fail("could not create the WPE exportable view backend."); return nullptr; }
+    struct wpe_view_backend* vb = backend_of();
+    wpe_view_backend_add_activity_state(vb, wpe_view_activity_state_visible | wpe_view_activity_state_focused | wpe_view_activity_state_in_window);
+
+    auto* src = reinterpret_cast<WlSource*>(g_source_new(&kSrcFuncs, sizeof(WlSource)));
+    src->pfd.fd = wl_display_get_fd(W.dpy);
+    src->pfd.events = G_IO_IN | G_IO_ERR | G_IO_HUP;
+    g_source_add_poll(&src->base, &src->pfd);
+    g_source_attach(&src->base, nullptr);
+    g_source_unref(&src->base);
+    return vb;
+}
+static void destroy_backend(gpointer) {
+    stop_repeat();
+    if (W.exportable) wpe_view_backend_exportable_fdo_destroy(W.exportable);
+    W.exportable = nullptr;
+}
+static void set_title(const char* t) {
+    if (W.top && t && *t) wl_proxy_marshal_flags(W.top, 2, nullptr, wl_proxy_get_version(W.top), 0, t);
+}
+
+}  // namespace sqxw
+#endif
 
 static void usage() {
     puts("Usage: squinix-installer [--simulate] [--windowed] [--debug] [--software]\n"
          "  --simulate  fake disks/Wi-Fi and a fake install (no root needed)\n"
          "  --windowed  do not go fullscreen        --debug     console to stdout, no key/menu locking\n"
-         "  --software  disable GPU acceleration");
+         "  --software  disable GPU acceleration\n"
+#if SQX_USE_FDO
+         "Built with the WPEBackend-fdo backend: run it inside a Wayland compositor (e.g. cage).");
+#elif SQX_USE_INTEGRATED
+         "Built with the libwpe default backend (set WPE_BACKEND_LIBRARY to choose another).");
+#else
+         "Built with the WPEPlatform API (Wayland or DRM/KMS).");
+#endif
 }
 
 int main(int argc, char** argv) {
@@ -1304,6 +1837,14 @@ int main(int argc, char** argv) {
         else { usage(); return a == "--help" || a == "-h" ? 0 : 1; }
     }
     signal(SIGPIPE, SIG_IGN);
+#if SQX_USE_FDO
+    // Must run before WebKit starts: pick WPEBackend-fdo as the libwpe backend
+    // (the soname is tried first because the unversioned .so needs -dev).
+    if (!wpe_loader_init("libWPEBackend-fdo-1.0.so.1") && !wpe_loader_init("libWPEBackend-fdo-1.0.so")) {
+        fprintf(stderr, "squinix-installer: could not load libWPEBackend-fdo-1.0 (install libwpebackend-fdo-1.0-1).\n");
+        return 1;
+    }
+#endif
     if (opt.software) {
         setenv("LIBGL_ALWAYS_SOFTWARE", "1", 1);
         setenv("GALLIUM_DRIVER", "llvmpipe", 1);
@@ -1351,6 +1892,7 @@ int main(int argc, char** argv) {
     webkit_settings_set_enable_write_console_messages_to_stdout(st, opt.debug);
     webkit_settings_set_enable_smooth_scrolling(st, TRUE);
 
+#if SQUINIX_WPE_PLATFORM
     // WebKitWPE: the view must be created with an explicit WPEPlatform "display".
     // Creating it with neither "display" nor a libwpe "backend" makes WebKit take
     // the legacy code path with a NULL backend, which logs
@@ -1365,7 +1907,8 @@ int main(int argc, char** argv) {
         fprintf(stderr,
             "squinix-installer: WPE WebKit %u.%u.%u has no WPEPlatform support.\n"
             "This installer needs WPE WebKit built with -DENABLE_WPE_PLATFORM=ON "
-            "(default since WPE WebKit 2.54); rebuild or upgrade libwpewebkit.\n",
+            "(default since WPE WebKit 2.54), or build it with "
+            "-Dbackend=fdo (or -Dbackend=integrated) to use the legacy libwpe API.\n",
             webkit_get_major_version(), webkit_get_minor_version(), webkit_get_micro_version());
         return 1;
     }
@@ -1379,12 +1922,39 @@ int main(int argc, char** argv) {
     G.view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display,
                                           "web-context", ctx, "network-session", session,
                                           "settings", st, "user-content-manager", ucm, nullptr));
+#else
+#if SQX_USE_FDO
+    // Legacy libwpe + WPEBackend-fdo (-Dbackend=fdo), e.g. Debian trixie.
+    // The installer presents the frames itself (see namespace sqxw).
+    struct wpe_view_backend* wpeBackend = sqxw::create(opt.windowed);
+    if (!wpeBackend) {
+        if (!fatal.empty()) fprintf(stderr, "squinix-installer: %s\n", fatal.c_str());
+        return 1;
+    }
+    WebKitWebViewBackend* backend = webkit_web_view_backend_new(wpeBackend, sqxw::destroy_backend, nullptr);
+#else
+    // Legacy libwpe, backend picked by the libwpe loader (-Dbackend=integrated):
+    // libWPEBackend-default.so or the library named in $WPE_BACKEND_LIBRARY.
+    struct wpe_view_backend* wpeBackend = wpe_view_backend_create();
+    if (!wpeBackend) {
+        if (!fatal.empty()) fprintf(stderr, "squinix-installer: %s\n", fatal.c_str());
+        fprintf(stderr, "squinix-installer: could not create a WPE view backend "
+                        "(install a libwpe backend such as WPEBackend-fdo or set WPE_BACKEND_LIBRARY).\n");
+        return 1;
+    }
+    WebKitWebViewBackend* backend = webkit_web_view_backend_new(wpeBackend, destroy_wpe_backend, wpeBackend);
+#endif
+    G.view = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "backend", backend,
+                                          "web-context", ctx, "network-session", session,
+                                          "settings", st, "user-content-manager", ucm, nullptr));
+#endif
     g_object_unref(st);
     if (!G.view) {
         fprintf(stderr, "squinix-installer: could not create the web view.\n");
         return 1;
     }
 
+#if SQUINIX_WPE_PLATFORM
     if (WPEView* wv = webkit_web_view_get_wpe_view(G.view)) {
         g_signal_connect(wpe_view_get_display(wv), "disconnected", G_CALLBACK(on_display_disconnected), nullptr);
         if (WPEToplevel* tl = wpe_view_get_toplevel(wv)) {
@@ -1393,9 +1963,14 @@ int main(int argc, char** argv) {
             else wpe_toplevel_fullscreen(tl);
         }
     }
+#endif
     g_signal_connect(G.view, "load-changed", G_CALLBACK(on_load_changed), nullptr);
     g_signal_connect(G.view, "decide-policy", G_CALLBACK(on_policy), nullptr);
+#if SQUINIX_WPE_PLATFORM
     g_signal_connect(G.view, "notify::title", G_CALLBACK(on_title), nullptr);
+#elif SQX_USE_FDO
+    g_signal_connect(G.view, "notify::title", G_CALLBACK(on_title_fdo), nullptr);
+#endif
     g_signal_connect(G.view, "close", G_CALLBACK(on_close), nullptr);
 
     if (!fatal.empty()) {
