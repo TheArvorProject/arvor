@@ -1,0 +1,57 @@
+
+QMainWindow{background:#f5f7fb;}
+QWidget{font-size:14px;color:#243042;}
+
+QLabel{color:#243042;}
+QLabel[heading="true"]{font-size:28px;font-weight:700;color:#172033;}
+QLabel[subheading="true"]{font-size:15px;color:#66758d;}
+
+QPushButton{background:#fff;border:1px solid #d9e1eb;border-radius:12px;padding:11px 24px;color:#314056;font-weight:600;}
+QPushButton:hover{background:#f8faff;border-color:#4a78ff;}
+QPushButton:disabled{background:#f1f4f9;color:#a3afc2;border-color:#e5ebf3;}
+QPushButton[primary="true"]{background:#4a78ff;color:#fff;border:none;}
+QPushButton[primary="true"]:hover{background:#3868ef;}
+QPushButton[primary="true"]:pressed{background:#2d58d6;}
+QPushButton[ghost="true"]{background:transparent;border:none;color:#66758d;padding:11px 14px;}
+QPushButton[ghost="true"]:hover{background:#fff1f1;color:#b02b2b;}
+QFrame#navbar{background:transparent;border:none;border-top:1px solid #e3e9f2;}
+
+QLineEdit,QComboBox{background:#fff;border:1px solid #d9e1eb;border-radius:12px;padding:0 14px;min-height:42px;max-height:44px;color:#243042;selection-background-color:#4a78ff;font-size:14px;}
+QLineEdit:focus,QComboBox:focus{border:1.5px solid #4a78ff;background:#fbfcff;}
+QComboBox::drop-down{subcontrol-origin:padding;subcontrol-position:center right;width:32px;border:none;}
+QComboBox::down-arrow{image:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMiIgaGVpZ2h0PSIxMiIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IiM2NDc0OGIiIHN0cm9rZS13aWR0aD0iMi41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIGQ9Ik02IDlsNiA2IDYtNiIvPjwvc3ZnPg==");width:12px;height:12px;margin-right:10px;}
+QComboBox QAbstractItemView{background-color:#ffffff;border:1px solid #d9e1eb;border-radius:10px;padding:6px;color:#243042;selection-background-color:#4a78ff;selection-color:#ffffff;outline:none;}
+QComboBox QAbstractItemView::item{min-height:36px;padding:6px 12px;border-radius:6px;color:#243042;}
+QComboBox QAbstractItemView::item:hover{background-color:#f0f5ff;color:#4a78ff;}
+QComboBox QAbstractItemView::item:selected{background-color:#4a78ff;color:#ffffff;}
+QComboBoxPrivateContainer{background:#ffffff;border:1px solid #d9e1eb;border-radius:10px;padding:0;}
+QComboBoxPrivateScroller{background:#ffffff;}
+
+QFrame[card="true"]{background:#fff;border:1px solid #e5ebf3;border-radius:18px;}
+
+QFrame[alert="warning"]{background:#fff8ea;border:1px solid #f1d184;border-radius:10px;}
+QLabel[alert-text="warning"]{color:#8c5a0b;}
+QFrame[alert="danger"]{background:#fff1f1;border:1px solid #f3b7b7;border-radius:10px;}
+QLabel[alert-text="danger"]{color:#b02b2b;}
+
+QTextEdit[log="true"]{background:#0f1726;color:#7ee0a3;border:none;border-radius:12px;padding:14px;font-size:12px;}
+
+QProgressBar{background:#e4eaf2;border:none;border-radius:6px;height:12px;text-align:center;}
+QProgressBar::chunk{border-radius:6px;background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #4a78ff,stop:1 #7aa2ff);}
+
+QMessageBox{background-color:#ffffff;border:1px solid #d9e1eb;border-radius:16px;}
+QMessageBox QLabel{color:#1e293b;font-size:14px;font-weight:500;}
+QMessageBox QPushButton{background:#4a78ff;color:#ffffff;border:none;border-radius:10px;padding:8px 22px;font-size:13px;font-weight:600;min-width:70px;}
+QMessageBox QPushButton:hover{background:#3868ef;}
+
+QScrollArea{border:none;background:transparent;}
+
+QScrollBar:vertical{background:transparent;width:6px;margin:0;}
+QScrollBar::handle:vertical{background:#cbd5e1;min-height:25px;border-radius:3px;}
+QScrollBar::handle:vertical:hover{background:#94a3b8;}
+QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical,QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:none;border:none;height:0;}
+
+QCheckBox{font-size:13px;color:#334155;spacing:10px;padding:4px 0;}
+QCheckBox::indicator{width:18px;height:18px;border-radius:5px;border:1.5px solid #cbd5e1;background-color:#ffffff;}
+QCheckBox::indicator:hover{border-color:#4a78ff;background-color:#f8faff;}
+QCheckBox::indicator:checked{border-color:#4a78ff;background-color:#4a78ff;image:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMiIgaGVpZ2h0PSIxMiIgdmlld0JveD0iMCAwIDI0IDI0IiBmaWxsPSJub25lIiBzdHJva2U9IndoaXRlIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCI+PHBvbHlsaW5lIHBvaW50cz0iMjAgNiA5IDE3IDQgMTIiLz48L3N2Zz4="); }
