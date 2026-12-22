@@ -717,9 +717,9 @@ void log_warning(std::string_view msg) {
 
 namespace {
 
-constexpr std::string_view kWeldVersion = "6.4.0";
+constexpr std::string_view kWeldVersion = "6.4.1";
 constexpr std::string_view kSnapLvName = "weld";
-constexpr std::string_view kTreeRoot = "/nsm/weld/root";
+constexpr std::string_view kTreeRoot = "/.gslsm/weld";
 constexpr std::string_view kGslsmBin = "/usr/bin/gslsm";
 constexpr std::string_view kGslsmSnapshotsDir = "/.gslsm/snapshots";
 constexpr std::string_view kGslsmMetaName = "meta";
@@ -2327,7 +2327,7 @@ bool manage_sandbox(std::string_view action) {
         }
         umount_fs();
         remove_sandbox_snapshot(snap_dev);
-        exec_argv_devnull_out_checked({"mkdir", "-p", "/nsm/weld"});
+        exec_argv_devnull_out_checked({"mkdir", "-p", "/.gslsm"});
 
         if (root_dev.empty() || vg_name.empty() || !is_safe_device_path(root_dev)) {
             log_error("unable to determine the root LVM device or volume group.");
@@ -4175,6 +4175,19 @@ bool resolve_install_decisions(const std::vector<std::string>& pkgs, std::vector
                 if (!quiet) print_install_already_present_message(weld_candidate.actual_pkg_name, is_upgrade);
                 continue;
             }
+            if (g_force_reinstall && target_apt_state.installed
+                && compare_versions(weld_candidate.version, target_apt_state.installed_version) != 0) {
+                if (!quiet) {
+                    log_error(tformat(
+                        "cannot reinstall {}: version {} is installed, but the Weld repository only offers {}.",
+                        weld_candidate.actual_pkg_name,
+                        target_apt_state.installed_version,
+                        weld_candidate.version));
+                    log_error("a reinstall must not change the installed version; use 'weld install' to install a different one.");
+                }
+                had_error = true;
+                continue;
+            }
             pending_weld_downloads.push_back({pkg_name, std::move(weld_candidate), "", false, ""});
             continue;
         }
@@ -5851,6 +5864,16 @@ void simulate_transaction(const std::string& action, const std::vector<std::stri
                     && compare_versions(target_apt_state.installed_version, weld_candidate.version) >= 0) {
                     extra_lines.push_back(weld_candidate.actual_pkg_name + " is already up to date ("
                         + weld_candidate.version + ") via Weld.");
+                    continue;
+                }
+                if (g_force_reinstall && target_apt_state.installed
+                    && compare_versions(weld_candidate.version, target_apt_state.installed_version) != 0) {
+                    log_error(tformat(
+                        "cannot reinstall {}: version {} is installed, but the Weld repository only offers {}.",
+                        weld_candidate.actual_pkg_name,
+                        target_apt_state.installed_version,
+                        weld_candidate.version));
+                    had_error = true;
                     continue;
                 }
                 std::string line = "Inst " + weld_candidate.actual_pkg_name + " (";
