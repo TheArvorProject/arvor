@@ -45,6 +45,7 @@ class _ComboFixer:
 SIMULATE = "--simulate" in sys.argv
 
 FILES = [
+    "/usr/bin/weld",
     "/etc/weld/sources.list",
     "/etc/motd",
     "/etc/weld/trusted_keys/nextferret-keyring.pub"
