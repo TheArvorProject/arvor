@@ -1556,7 +1556,6 @@ chpasswd < /tmp/.creds
 shred -u /tmp/.creds 2>/dev/null || rm -f /tmp/.creds
 """
 
-# everything down here is for version 12.1 (this .py is mixed)
         script = f"""#!/bin/bash
 set -e
 export DEBIAN_FRONTEND=noninteractive
