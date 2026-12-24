@@ -733,7 +733,7 @@ constexpr std::string_view kWeldTrustedKeysDir = "/etc/weld/trusted_keys";
 constexpr std::string_view kWeldIndexFileName = "index.wrpl";
 
 constexpr std::string_view kArvorUpdatesBaseUrl = "https://thearvorproject.github.io/updates/arvor";
-constexpr std::string_view kArvorWeldRepoBaseUrl = "https://thearvorindex.github.io/repo-arvorlinux--";
+constexpr std::string_view kArvorWeldRepoBaseUrl = "https://thearvorindex.github.io/repo-arvorlinux-";
 
 constexpr std::size_t kWeldMinMemMb = 256;
 constexpr std::size_t kWeldMaxMetadataSize = 8ULL * 1024 * 1024;
@@ -2051,6 +2051,7 @@ void show_help() {
     tprint("  {}remove{}        <pkgs...>   Remove packages from the system\n", kTx, kReset);
     tprint("  {}purge{}         <pkgs...>   Remove packages along with their configuration files\n", kTx, kReset);
     tprint("  {}upgrade{}       <pkgs...>   Upgrade all packages, or only those specified\n", kTx, kReset);
+    tprint("  {}full-upgrade{}              Upgrade all packages, installing or removing as needed\n", kTx, kReset);
     tprint("  {}dist-upgrade{}              Perform a full system release upgrade\n", kTx, kReset);
     tprint("  {}rollback{}                  Revert the last transaction using its pre-transaction snapshot\n\n", kTx, kReset);
 
@@ -6189,6 +6190,10 @@ int main(int argc, char** argv) {
             else simulate_transaction("install", pkgs);
             return 0;
         }
+        if (command == "full-upgrade") {
+            simulate_transaction("dist-upgrade", {});
+            return 0;
+        }
         if (command == "dist-upgrade") {
             simulate_transaction("dist-upgrade", pkgs);
             return 0;
@@ -6237,6 +6242,9 @@ int main(int argc, char** argv) {
         return autoclean_weld_cache() ? 0 : 1;
     } else if (command == "rollback") {
         do_transaction_rollback();
+    } else if (command == "full-upgrade") {
+        // full-upgrade on the configured sources, without the Arvor release check.
+        perform_transaction("dist-upgrade", std::vector<std::string>(), apply_host);
     } else if (command == "dist-upgrade") {
 #ifdef nflinux
         auto arv_version = read_arvor_version_from_os_release();
