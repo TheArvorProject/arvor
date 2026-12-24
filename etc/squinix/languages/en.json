@@ -182,6 +182,13 @@
   "ui_sum_swap": "Swap",
   "ui_sum_user": "User",
   "ui_sum_host": "Hostname",
+  "ui_sum_boot": "Bootloader",
+  "ui_sum_boot_menu": "GRUB (menu with other systems)",
+
+  "mode_alongside": "Install alongside another OS",
+  "mode_alongside_d": "The existing system is kept; you choose the space given to Arvor.",
+  "warn_bitlocker": "BitLocker detected: suspend encryption in Windows before resizing the disk.",
+  "warn_faststartup": "Disable Windows Fast Startup (or shut down the computer fully) before installing.",
 
   "step_install": "Installation",
   "ui_sub_install": "The packages are being installed — do not turn off the computer.",

@@ -182,6 +182,13 @@
   "ui_sum_swap": "Swap",
   "ui_sum_user": "Benutzer",
   "ui_sum_host": "Hostname",
+  "ui_sum_boot": "Bootloader",
+  "ui_sum_boot_menu": "GRUB (Menü mit anderen Systemen)",
+
+  "mode_alongside": "Neben einem anderen System installieren",
+  "mode_alongside_d": "Das bestehende System bleibt erhalten; du wählst den Platz für Arvor.",
+  "warn_bitlocker": "BitLocker erkannt: Setze die Verschlüsselung in Windows aus, bevor du die Festplatte verkleinerst.",
+  "warn_faststartup": "Deaktiviere den Windows-Schnellstart (oder fahre den Rechner komplett herunter), bevor du installierst.",
 
   "step_install": "Installation",
   "ui_sub_install": "Die Pakete werden installiert — schalte den Rechner nicht aus.",

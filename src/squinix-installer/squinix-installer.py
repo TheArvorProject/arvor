@@ -1596,7 +1596,7 @@ fi
 dpkg-divert --add --package nextferret-core --rename --divert /usr/bin/old-apt /usr/bin/apt
 ln -sf /usr/bin/weld /usr/bin/apt
 
-apt-get install -y --no-install-recommends debootstrap python3 linux-image-amd64 sudo network-manager firmware-linux grub-efi-amd64-signed shim-signed locales keyboard-configuration console-setup ca-certificates plymouth plymouth-themes lvm2 xfsprogs grub-common gawk inotify-tools git make efibootmgr curl xz-utils
+apt-get install -y --no-install-recommends debootstrap python3 linux-image-amd64 sudo network-manager firmware-linux grub-efi-amd64-signed shim-signed locales keyboard-configuration console-setup ca-certificates plymouth plymouth-themes lvm2 xfsprogs grub-common gawk inotify-tools git make efibootmgr curl xz-utils os-prober ntfs-3g
 
 sed -i "s/^# *{self.sys_locale}/{self.sys_locale}/" /etc/locale.gen || true
 locale-gen || true
@@ -1662,10 +1662,15 @@ systemctl enable arvor-guard.timer || true
 mkdir -p /etc/default
 cat > /etc/default/grub <<'EOF'
 GRUB_DEFAULT=0
-GRUB_TIMEOUT=0
+# Dual boot: os-prober is enabled so other systems (e.g. Windows on another
+# disk) are listed in the boot menu. When no other OS is found, the timeout
+# is reverted to 0 after update-grub, keeping the instant single-boot behaviour.
+GRUB_TIMEOUT=10
+GRUB_TIMEOUT_STYLE=menu
 GRUB_DISTRIBUTOR="Arvor"
 GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
 GRUB_CMDLINE_LINUX="rd.lvm.lv=arvor_vg/root"
+GRUB_DISABLE_OS_PROBER=false
 EOF
 
 update-initramfs -c -k all || update-initramfs -u
@@ -1684,6 +1689,14 @@ grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck
 
 efibootmgr -c -d {self.conf["disk"]} -p 1 -L "Arvor Linux" -l "\\EFI\\arvor-linux\\grubx64.efi" || true
 update-grub
+
+# Dual boot: entries created by os-prober carry an "osprober-" prefix in
+# grub.cfg. If no other OS was detected, restore the instant single-boot
+# behaviour so plain installs boot exactly as before.
+if ! grep -q 'osprober' /boot/grub/grub.cfg 2>/dev/null; then
+    sed -i 's/^GRUB_TIMEOUT=.*/GRUB_TIMEOUT=0/' /etc/default/grub
+    update-grub
+fi
 
 weld sync
 script -qec "weld upgrade -y -now" /dev/null
@@ -3691,6 +3704,7 @@ class InstallerGUI(QMainWindow):
                 (self.t("sum_split"), self.split_summary_text()),
                 (self.t("ui_sum_enc"), on_off),
                 (self.t("ui_sum_swap"), self.t(swap_label_key)),
+                (self.t("ui_sum_boot"), self.t("ui_sum_boot_menu")),
             ]),
             ("#8b5cf6", self.t("step_users"), [(self.t("ui_sum_user"), user_info), (self.t("ui_sum_host"), self.conf['hostname'])]),
         ]

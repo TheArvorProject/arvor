@@ -182,6 +182,13 @@
   "ui_sum_swap": "Swap",
   "ui_sum_user": "Usuario",
   "ui_sum_host": "Hostname",
+  "ui_sum_boot": "Xestor de arranque",
+  "ui_sum_boot_menu": "GRUB (menú con outros sistemas)",
+
+  "mode_alongside": "Instalar xunto a outro sistema",
+  "mode_alongside_d": "O sistema existente consérvase; ti elixes o espazo dado a Arvor.",
+  "warn_bitlocker": "BitLocker detectado: suspende o cifrado en Windows antes de redimensionar o disco.",
+  "warn_faststartup": "Desactiva o Inicio rápido de Windows (ou apaga o equipo por completo) antes de instalar.",
 
   "step_install": "Instalación",
   "ui_sub_install": "Estanse a instalar os paquetes — non apagues o ordenador.",

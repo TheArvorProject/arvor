@@ -182,6 +182,13 @@
   "ui_sum_swap": "Swap",
   "ui_sum_user": "Utilisateur",
   "ui_sum_host": "Hostname",
+  "ui_sum_boot": "Chargeur d'amorçage",
+  "ui_sum_boot_menu": "GRUB (menu avec les autres systèmes)",
+
+  "mode_alongside": "Installer à côté d'un autre système",
+  "mode_alongside_d": "Le système existant est conservé ; vous choisissez l'espace donné à Arvor.",
+  "warn_bitlocker": "BitLocker détecté : suspendez le chiffrement dans Windows avant de redimensionner le disque.",
+  "warn_faststartup": "Désactivez le démarrage rapide de Windows (ou éteignez complètement l'ordinateur) avant d'installer.",
 
   "step_install": "Installation",
   "ui_sub_install": "Les paquets sont en cours d'installation — n'éteignez pas l'ordinateur.",
