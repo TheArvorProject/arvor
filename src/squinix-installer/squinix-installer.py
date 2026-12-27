@@ -1427,8 +1427,9 @@ class InstallWorker(QThread):
             self.finished.emit(False)
             return
         self.progress.emit(55)
-        for m in ["/dev", "/dev/pts", "/proc", "/sys", "/run"]:
-            self.run_cmd(f"mount --bind {m} {self.mount}{m}")
+        for m in ["/dev", "/sys", "/proc", "/run"]:
+         self.run_cmd(f"mount --rbind {m} {self.mount}{m}")
+         self.run_cmd(f"mount --make-rslave {self.mount}{m}")
             
         shutil.copy("/etc/resolv.conf", f"{self.mount}/etc/resolv.conf")
 
@@ -1677,9 +1678,8 @@ grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=arvor
 # Separate removable/fallback install -> creates EFI/BOOT/BOOTX64.EFI, for firmware that
 # ignores NVRAM boot entries and only looks at the removable-media default path. Kept as its
 # own call so it never overwrites the named install above.
-grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable --recheck || true
-
-efibootmgr -c -d {self.conf["disk"]} -p 1 -L "Arvor Linux" -l "\\EFI\\arvor-linux\\grubx64.efi" || true
+grub-install --target=x86_64-efi --efi-directory=/boot/efi \
+             --removable --recheck || true
 update-grub
 
 # Dual boot: entries created by os-prober carry an "osprober-" prefix in
