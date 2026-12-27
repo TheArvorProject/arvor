@@ -1643,7 +1643,7 @@ vgchange -ay arvor_vg || true
 SCRIPT
 chmod +x /etc/initramfs-tools/scripts/local-top/activate_lvm
 
-mkdir -p /etc/default
+mmkdir -p /etc/default
 cat > /etc/default/grub <<'EOF'
 GRUB_DEFAULT=0
 # Dual boot: os-prober is enabled so other systems (e.g. Windows on another
@@ -1657,18 +1657,53 @@ GRUB_CMDLINE_LINUX="rd.lvm.lv=arvor_vg/root"
 GRUB_DISABLE_OS_PROBER=false
 EOF
 
+MEDIA_MP=""
+for mp in /run/live/medium /lib/live/mount/medium /cdrom /run/initramfs/live; do
+    if findmnt -n "$mp" >/dev/null 2>&1; then MEDIA_MP="$mp"; break; fi
+done
+
+if [ -n "$MEDIA_MP" ]; then
+    dev="$(findmnt -n -o SOURCE "$MEDIA_MP" || true)"
+
+    case "$dev" in
+        /dev/loop*)
+            iso="$(losetup -n -o BACK-FILE "$dev" 2>/dev/null || true)"
+            [ -n "$iso" ] && dev="$(df -P --output=source "$iso" 2>/dev/null | tail -n1)"
+            ;;
+    esac
+
+    case "$dev" in
+    /dev/*)
+        pk="$(lsblk -n -o PKNAME "$dev" 2>/dev/null | head -n1)"
+        if [ -n "$pk" ]; then disk="/dev/$pk"; else disk="$dev"; fi
+        devs="$(lsblk -lnpo NAME "$disk" 2>/dev/null || true)"
+        [ -n "$devs" ] || devs="$dev"
+
+        SKIP=""
+        for d in $devs; do
+            u="$(blkid -s UUID -o value "$d" 2>/dev/null || true)"
+            [ -n "$u" ] || continue
+            SKIP="$SKIP $u"
+            for efi in $(find "$MEDIA_MP/EFI" -type f -iname '*.efi' 2>/dev/null || true); do
+                rel="$(echo "$efi" | sed "s|^$MEDIA_MP||")"
+                SKIP="$SKIP $u@$rel"
+            done
+        done
+
+        if [ -n "$SKIP" ]; then
+            echo "GRUB_OS_PROBER_SKIP_LIST=\"$SKIP\"" >> /etc/default/grub
+        fi
+        ;;
+    esac
+fi
+
 update-initramfs -c -k all || update-initramfs -u
 
 # Named install -> creates EFI/arvor-linux/grubx64.efi, used by the efibootmgr NVRAM entry
-# below. IMPORTANT: --removable must NOT be combined with --bootloader-id here — when both
-# are passed together, grub-install ignores --bootloader-id entirely and only ever writes to
-# EFI/BOOT/, so EFI/arvor-linux/ never gets created. That's what was causing "grub rescue>"
-# (the NVRAM entry pointed at a file that didn't exist).
+# below. IMPORTANT: --removable must NOT be combined with --bootloader-id here.
 grub-install --target=x86_64-efi --efi-directory=/boot/efi --bootloader-id=arvor-linux --recheck || true
 
-# Separate removable/fallback install -> creates EFI/BOOT/BOOTX64.EFI, for firmware that
-# ignores NVRAM boot entries and only looks at the removable-media default path. Kept as its
-# own call so it never overwrites the named install above.
+# Separate removable/fallback install -> creates EFI/BOOT/BOOTX64.EFI.
 grub-install --target=x86_64-efi --efi-directory=/boot/efi \
              --removable --recheck || true
 update-grub
