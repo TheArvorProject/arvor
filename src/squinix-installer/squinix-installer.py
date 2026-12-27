@@ -1348,7 +1348,7 @@ class InstallWorker(QThread):
         
         self.progress.emit(15)
 
-        sep = "p" if "nvme" in d else ""
+        sep = "p" if d[-1].isdigit() else ""
         p1, p2, p3 = f"{d}{sep}1", f"{d}{sep}2", f"{d}{sep}3"
 
         if self.conf["luks"]:
@@ -1589,7 +1589,7 @@ fi
 dpkg-divert --add --package nextferret-core --rename --divert /usr/bin/old-apt /usr/bin/apt
 ln -sf /usr/bin/weld /usr/bin/apt
 
-apt-get install -y --no-install-recommends debootstrap python3 linux-image-amd64 sudo network-manager firmware-linux grub-efi-amd64-signed shim-signed locales keyboard-configuration console-setup ca-certificates plymouth plymouth-themes lvm2 xfsprogs grub-common gawk inotify-tools git make efibootmgr curl xz-utils os-prober ntfs-3g
+apt-get install -y --no-install-recommends debootstrap python3 linux-image-amd64 sudo network-manager firmware-linux grub-efi-amd64-signed shim-signed locales keyboard-configuration console-setup ca-certificates plymouth plymouth-themes lvm2 xfsprogs grub-common gawk inotify-tools git make efibootmgr curl xz-utils os-prober ntfs-3g cryptsetup cryptsetup-initramfs thin-provisioning-tools
 
 sed -i "s/^# *{self.sys_locale}/{self.sys_locale}/" /etc/locale.gen || true
 locale-gen || true
@@ -1642,15 +1642,6 @@ case "$1" in prereqs) prereqs; exit 0;; esac
 vgchange -ay arvor_vg || true
 SCRIPT
 chmod +x /etc/initramfs-tools/scripts/local-top/activate_lvm
-
-chmod +x /etc/initramfs-tools/hooks/arvor_lvm_rollback || true
-chmod +x /etc/initramfs-tools/scripts/local-top/arvor_lvm_snapshot || true
-chmod +x /usr/bin/arvor-boot-success || true
-chmod +x /usr/bin/arvorctl || true
-chmod +x /usr/bin/arvor-guard || true
-chmod +x /etc/grub.d/10_arvor_snapshots || true
-systemctl enable arvor-boot-success.service || true
-systemctl enable arvor-guard.timer || true
 
 mkdir -p /etc/default
 cat > /etc/default/grub <<'EOF'
