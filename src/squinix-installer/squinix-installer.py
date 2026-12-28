@@ -1691,7 +1691,7 @@ if [ -n "$MEDIA_MP" ]; then
         done
 
         if [ -n "$SKIP" ]; then
-            echo "GRUB_OS_PROBER_SKIP_LIST=\"$SKIP\"" >> /etc/default/grub
+           printf 'GRUB_OS_PROBER_SKIP_LIST="%s"\\n' "${{SKIP# }}" >> /etc/default/grub
         fi
         ;;
     esac
