@@ -1697,19 +1697,24 @@ if [ -n "$MEDIA_MP" ]; then
     esac
 fi
 
-update-initramfs -c -k all || update-initramfs -u
+# A bare timestamp is valid shell syntax, so sh -n won't catch it; GRUB
+# executes it while sourcing this file. Comment out only standalone timestamps.
+timestamp_re='^[[:space:]]*[0-9]{{4}}(-[0-9]{{2}}){{5}}[[:space:]]*$'
+if grep -qE "$timestamp_re" /etc/default/grub; then
+    echo "WARNING: Commenting out standalone timestamp line(s) in /etc/default/grub:" >&2
+    grep -nE "$timestamp_re" /etc/default/grub >&2
+    sed -i -E "/$timestamp_re/s/^/# Ignored stray timestamp: /" /etc/default/grub
+fi
 
-# Guard: /etc/default/grub is sourced by sh (grub-mkconfig, maintainer
-# scripts). One stray non-shell line there (e.g. a timestamp appended
-# without a '#' prefix) breaks every grub/initramfs script that sources
-# it. Validate before anything sources it, and fail with a clear line
-# number instead of a cascade.
+# Validate the shell syntax before updating initramfs or installing GRUB.
 if ! sh -n /etc/default/grub 2> /tmp/grub-def-syntax.err; then
     echo "ERROR: /etc/default/grub has invalid shell syntax:" >&2
     cat /tmp/grub-def-syntax.err >&2
     grep -n . /etc/default/grub >&2
     exit 1
 fi
+
+update-initramfs -c -k all || update-initramfs -u
 
 # Named install -> creates EFI/arvor-linux/grubx64.efi, used by the efibootmgr NVRAM entry
 # below. IMPORTANT: --removable must NOT be combined with --bootloader-id here.
