@@ -5,9 +5,9 @@
 
 ## Tools
 
-### nsm 
+### gslsm
 
-nsm is the tool responsible for LVM Thin Snapshots, made in C and with integration with weld.
+gslsm is the tool responsible for LVM Thin Snapshots, made in C and with integration with weld.
 
 ### Weld
 
