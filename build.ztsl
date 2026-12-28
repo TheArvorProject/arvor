@@ -8,11 +8,11 @@
 # Minimum requirements: Debian 14 (Forky/Sid) with GCC 16.
 ztsl.start # start
 }
-func "nsm" 
-sys.exec # compiles nsm
+func "gslsm" 
+sys.exec # compiles gslsm (snapshot manager, replaced nsm)
 ```shell
 mkdir -p ./usr/bin
-g++ -o ./usr/bin/nsm ./src/nsm/nsm.cpp
+gcc -O2 -Wall -Wextra -std=gnu11 -o ./usr/bin/gslsm ./src/gslsm/gslsm.c
 ```
 }
 func "weld"
@@ -80,7 +80,8 @@ sudo chroot "$TARGET_DIR" env DEBIAN_FRONTEND=noninteractive apt-get install -y 
 func "install_codes" # install the codes
 sys.exec
 ```
-sudo cp ./usr/bin/nsm ./usr/bin/weld ./usr/bin/nflxs ./usr/bin/nsmd_start ./arvor/usr/bin/
+mkdir -p ./arvor/usr/bin
+sudo cp ./usr/bin/gslsm ./usr/bin/weld ./usr/bin/nflxs ./arvor/usr/bin/
 ```
 }
 func "chroot"
