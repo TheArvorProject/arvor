@@ -43,7 +43,7 @@
 #include <linux/seccomp.h>
 
 #define NFLXS_VERSION "0.28"
-#define NFLXS_ROOT "/nsm/nflxs"
+#define NFLXS_ROOT "/gslsm/nflxs"
 #define NFLXS_SANDBOXES NFLXS_ROOT "/sandboxes"
 #define NFLXS_IMAGES NFLXS_ROOT "/images"
 #define CGROUP_ROOT "/sys/fs/cgroup"
@@ -4799,8 +4799,8 @@ static void print_help(void)
          "  NFLXS_DM_USE_LVM_THIN=1    Use a thin pool when NFLXS_DM_USE_LVM=1 is set.\n"
          "\n"
          "\x1b[1mData paths:\x1b[0m\n"
-         "  /nsm/nflxs/sandboxes/NAME      Sandbox rootfs, disk image and metadata\n"
-         "  /nsm/nflxs/images/rootfs-*     Cached distribution images\n"
+         "  /gslsm/nflxs/sandboxes/NAME      Sandbox rootfs, disk image and metadata\n"
+         "  /gslsm/nflxs/images/rootfs-*     Cached distribution images\n"
          "\n"
          "\x1b[1mRequirements:\x1b[0m\n"
          "  Root, Linux 5.6+, cgroup v2, curl, gzip, and mkfs.ext4, mkfs.xfs or mkfs.btrfs\n"
