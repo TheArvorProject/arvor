@@ -1643,7 +1643,7 @@ vgchange -ay arvor_vg || true
 SCRIPT
 chmod +x /etc/initramfs-tools/scripts/local-top/activate_lvm
 
-mmkdir -p /etc/default
+mkdir -p /etc/default
 cat > /etc/default/grub <<'EOF'
 GRUB_DEFAULT=0
 # Dual boot: os-prober is enabled so other systems (e.g. Windows on another
@@ -1698,6 +1698,18 @@ if [ -n "$MEDIA_MP" ]; then
 fi
 
 update-initramfs -c -k all || update-initramfs -u
+
+# Guard: /etc/default/grub is sourced by sh (grub-mkconfig, maintainer
+# scripts). One stray non-shell line there (e.g. a timestamp appended
+# without a '#' prefix) breaks every grub/initramfs script that sources
+# it. Validate before anything sources it, and fail with a clear line
+# number instead of a cascade.
+if ! sh -n /etc/default/grub 2> /tmp/grub-def-syntax.err; then
+    echo "ERROR: /etc/default/grub has invalid shell syntax:" >&2
+    cat /tmp/grub-def-syntax.err >&2
+    grep -n . /etc/default/grub >&2
+    exit 1
+fi
 
 # Named install -> creates EFI/arvor-linux/grubx64.efi, used by the efibootmgr NVRAM entry
 # below. IMPORTANT: --removable must NOT be combined with --bootloader-id here.
