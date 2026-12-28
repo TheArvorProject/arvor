@@ -1699,7 +1699,7 @@ fi
 
 # A bare timestamp is valid shell syntax, so sh -n won't catch it; GRUB
 # executes it while sourcing this file. Comment out only standalone timestamps.
-timestamp_re='^[[:space:]]*[0-9]{{4}}(-[0-9]{{2}}){{5}}[[:space:]]*$'
+timestamp_re='^[[:space:]]*[0-9]{{4}}(-[0-9]{{2}}){{5,6}}[[:space:]]*$'
 if grep -qE "$timestamp_re" /etc/default/grub; then
     echo "WARNING: Commenting out standalone timestamp line(s) in /etc/default/grub:" >&2
     grep -nE "$timestamp_re" /etc/default/grub >&2
