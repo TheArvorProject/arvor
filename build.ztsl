@@ -22,12 +22,6 @@ mkdir -p ./usr/bin
  g++-16 -std=c++26 -O2 -freflection -Wall -Wextra   -Dallow_weld_repositories -Dnflinux   -static-libstdc++ -static-libgcc   -fstack-protector-strong -D_FORTIFY_SOURCE=3   -o ./usr/bin/weld ./src/weld/weld.cpp -lapt-pkg -lcurl -lssl -lcrypto
 ```
 }
-func "arvor_sys_info" # compiles arvor_sys_info
-sys.exec
-```
-gcc -o usr/bin/arvor_sys_info  # notice that no build code is defined here,because it is made for our discord https://discord.gg/zQaGrHNgxB for specific bug reports. 
-```
-}
 func "nflxs"
 sys.exec # compiles nflxs
 ```shell
