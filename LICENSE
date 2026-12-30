@@ -6,9 +6,10 @@ Section 1 — You MUST:
 - When distributing derivative works, you must make their complete corresponding source code available under this license's rights and obligations or a compatible license.
 - Keep a copy of the AOSL license in your source code (for example, LICENSE file on GitHub)
 - Modify and use privately without necessarily making the source code available.
+- When a modified version of the software supports remote interaction through a computer network, you MUST prominently offer all users interacting with it remotely access to the complete corresponding source code of that modified version, free of additional charges, under this license or a compatible license.
 
 Section 2 — You CANNOT:
 
 - When distributing derivative works, not licensing them under a license that is not  compatible with this license's requirements.
+
 - Impose additional restrictions that prevent recipients from exercising the rights granted by this license.
-- When a modified version of the software supports remote interaction through a computer network, you MUST prominently offer all users interacting with it remotely access to the complete corresponding source code of that modified version, free of additional charges, under this license or a compatible license.
