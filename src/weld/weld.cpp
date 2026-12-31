@@ -24,6 +24,7 @@
 #include <memory>
 #include <meta>
 #include <mutex>
+#include <optional>
 #include <print>
 #include <set>
 #include <span>
@@ -47,6 +48,7 @@
 #include <sys/ioctl.h>
 #include <sys/mount.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -60,7 +62,14 @@
 #include <curl/curl.h>
 
 #include <openssl/bio.h>
+#include <openssl/core_names.h>
 #include <openssl/evp.h>
+#include <openssl/opensslv.h>
+#include <openssl/params.h>
+
+#if OPENSSL_VERSION_NUMBER < 0x30500000L
+#error "Weld needs OpenSSL 3.5 or newer (SLH-DSA support)"
+#endif
 
 #include <apt-pkg/acquire.h>
 #include <apt-pkg/acquire-item.h>
@@ -717,7 +726,7 @@ void log_warning(std::string_view msg) {
 
 namespace {
 
-constexpr std::string_view kWeldVersion = "6.4.2";
+constexpr std::string_view kWeldVersion = "7.0.0";
 constexpr std::string_view kSnapLvName = "weld";
 constexpr std::string_view kTreeRoot = "/.gslsm/weld";
 constexpr std::string_view kGslsmBin = "/usr/bin/gslsm";
@@ -1038,9 +1047,13 @@ std::vector<unsigned char> base64_decode_buf(std::string_view s) {
     mem.release();
     BIO_set_flags(b64.get(), BIO_FLAGS_BASE64_NO_NL);
     std::vector<unsigned char> out(s.size());
-    int n = BIO_read(b64.get(), out.data(), static_cast<int>(out.size()));
-    if (n <= 0) return {};
-    out.resize(static_cast<std::size_t>(n));
+    std::size_t total = 0;
+    while (total < out.size()) {
+        const int n = BIO_read(b64.get(), out.data() + total, static_cast<int>(out.size() - total));
+        if (n <= 0) break;
+        total += static_cast<std::size_t>(n);
+    }
+    out.resize(total);
     return out;
 }
 
@@ -1067,35 +1080,51 @@ bool verify_ed25519(std::span<const unsigned char> msg,
     return EVP_DigestVerify(ctx.get(), sig.data(), sig.size(), msg.data(), msg.size()) == 1;
 }
 
+constexpr std::size_t kMinisignKeyIdSize = 8;
+constexpr std::size_t kMinisignPubKeySize = 32;
+constexpr std::size_t kEd25519SigSize = 64;
+constexpr std::size_t kSlhDsaSigSize = 7856;
+constexpr std::string_view kSlhDsaContext = "minisign";
+
+enum class MinisignAlg { Ed25519, Ed25519Prehashed, SlhDsa };
+
 struct MinisignPublicKey {
-    std::array<unsigned char, 8> key_id{};
-    std::array<unsigned char, 32> pubkey{};
+    bool slhdsa = false;
+    std::array<unsigned char, kMinisignKeyIdSize> key_id{};
+    std::array<unsigned char, kMinisignPubKeySize> pubkey{};
 };
 
 struct MinisignSignature {
-    std::array<unsigned char, 2> sig_alg{};
-    std::array<unsigned char, 8> key_id{};
-    std::array<unsigned char, 64> sig{};
+    MinisignAlg alg = MinisignAlg::Ed25519Prehashed;
+    std::array<unsigned char, kMinisignKeyIdSize> key_id{};
+    std::vector<unsigned char> sig;
     std::string trusted_comment;
-    std::array<unsigned char, 64> global_sig{};
+    std::array<unsigned char, kEd25519SigSize> global_sig{};
+
+    [[nodiscard]] bool is_slhdsa() const noexcept { return alg == MinisignAlg::SlhDsa; }
 };
 
 bool parse_minisign_pub_blob(std::span<const unsigned char> blob, MinisignPublicKey& key) {
-    if (blob.size() != 42) return false;
-    if (blob[0] != 'E' || blob[1] != 'd') return false;
-    std::ranges::copy(blob.subspan(2, 8), key.key_id.begin());
-    std::ranges::copy(blob.subspan(10, 32), key.pubkey.begin());
+    if (blob.size() != 2 + kMinisignKeyIdSize + kMinisignPubKeySize) return false;
+    if (blob[0] == 'E' && blob[1] == 'd') key.slhdsa = false;
+    else if (blob[0] == 'S' && blob[1] == 'L') key.slhdsa = true;
+    else return false;
+    std::ranges::copy(blob.subspan(2, kMinisignKeyIdSize), key.key_id.begin());
+    std::ranges::copy(blob.subspan(2 + kMinisignKeyIdSize, kMinisignPubKeySize), key.pubkey.begin());
     return true;
 }
 
 bool parse_minisign_sig_blob(std::span<const unsigned char> blob, MinisignSignature& sig) {
-    if (blob.size() != 74) return false;
-    std::ranges::copy(blob.subspan(0, 2), sig.sig_alg.begin());
-    const bool prehashed = (sig.sig_alg[0] == 'E' && sig.sig_alg[1] == 'D');
-    const bool raw_ed = (sig.sig_alg[0] == 'E' && sig.sig_alg[1] == 'd');
-    if (!prehashed && !raw_ed) return false;
-    std::ranges::copy(blob.subspan(2, 8), sig.key_id.begin());
-    std::ranges::copy(blob.subspan(10, 64), sig.sig.begin());
+    if (blob.size() < 2 + kMinisignKeyIdSize) return false;
+    if (blob[0] == 'E' && blob[1] == 'd') sig.alg = MinisignAlg::Ed25519;
+    else if (blob[0] == 'E' && blob[1] == 'D') sig.alg = MinisignAlg::Ed25519Prehashed;
+    else if (blob[0] == 'S' && blob[1] == 'L') sig.alg = MinisignAlg::SlhDsa;
+    else return false;
+    const std::size_t sig_size = sig.is_slhdsa() ? kSlhDsaSigSize : kEd25519SigSize;
+    if (blob.size() != 2 + kMinisignKeyIdSize + sig_size) return false;
+    std::ranges::copy(blob.subspan(2, kMinisignKeyIdSize), sig.key_id.begin());
+    const auto body = blob.subspan(2 + kMinisignKeyIdSize, sig_size);
+    sig.sig.assign(body.begin(), body.end());
     return true;
 }
 
@@ -1121,53 +1150,77 @@ bool parse_minisign_sig_file(const std::string& content, MinisignSignature& sig)
         while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
         lines.push_back(line);
     }
-    if (lines.size() < 4) return false;
+    if (lines.size() < 3) return false;
     auto sig_blob = base64_decode_buf(lines[1]);
     if (!parse_minisign_sig_blob(sig_blob, sig)) return false;
     static constexpr std::string_view kTrustedPrefix = "trusted comment: ";
     if (!lines[2].starts_with(kTrustedPrefix)) return false;
     sig.trusted_comment = lines[2].substr(kTrustedPrefix.size());
+    if (sig.is_slhdsa()) return true;
+    if (lines.size() < 4) return false;
     auto global_blob = base64_decode_buf(lines[3]);
-    if (global_blob.size() != 64) return false;
+    if (global_blob.size() != kEd25519SigSize) return false;
     std::ranges::copy(global_blob, sig.global_sig.begin());
     return true;
 }
 
+bool compute_sha256_digest(std::span<const unsigned char> data, std::span<unsigned char, 32> out) {
+    unsigned int out_len = 0;
+    return EVP_Digest(data.data(), data.size(), out.data(), &out_len, EVP_sha256(), nullptr) == 1
+        && out_len == out.size();
+}
+
+bool verify_slhdsa(std::span<const unsigned char> msg,
+                   std::span<const unsigned char> sig,
+                   std::span<const unsigned char, 32> pubkey) {
+    EvpPkeyPtr pkey{EVP_PKEY_new_raw_public_key_ex(nullptr, "SLH-DSA-SHA2-128s", nullptr,
+                                                   pubkey.data(), pubkey.size())};
+    if (!pkey) return false;
+    EvpMdCtxPtr ctx{EVP_MD_CTX_new()};
+    if (!ctx) return false;
+    std::string context{kSlhDsaContext};
+    const std::array<OSSL_PARAM, 2> params = {
+        OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+                                          context.data(), context.size()),
+        OSSL_PARAM_construct_end(),
+    };
+    if (EVP_DigestVerifyInit_ex(ctx.get(), nullptr, nullptr, nullptr, nullptr,
+                                pkey.get(), params.data()) != 1) {
+        return false;
+    }
+    return EVP_DigestVerify(ctx.get(), sig.data(), sig.size(), msg.data(), msg.size()) == 1;
+}
+
 bool verify_minisign_signature(const std::string& content, const MinisignSignature& sig,
                                const MinisignPublicKey& key) {
-    if (sig.key_id != key.key_id) return false;
-    const bool prehashed = (sig.sig_alg[0] == 'E' && sig.sig_alg[1] == 'D');
-    const bool raw_ed = (sig.sig_alg[0] == 'E' && sig.sig_alg[1] == 'd');
-    if (!prehashed && !raw_ed) return false;
+    if (sig.key_id != key.key_id || sig.is_slhdsa() != key.slhdsa) return false;
+    const std::span<const unsigned char, 32> pubkey{key.pubkey};
 
-    if (raw_ed) {
-        if (!verify_ed25519(as_bytes(content),
-                            std::span<const unsigned char, 64>{sig.sig},
-                            std::span<const unsigned char, 32>{key.pubkey})) {
-            return false;
-        }
-    } else {
-        std::array<unsigned char, 64> hash{};
-        if (!compute_blake2b512(as_bytes(content), std::span<unsigned char, 64>{hash})) {
-            return false;
-        }
-        if (!verify_ed25519(std::span<const unsigned char, 64>{hash},
-                            std::span<const unsigned char, 64>{sig.sig},
-                            std::span<const unsigned char, 32>{key.pubkey})) {
-            return false;
-        }
+    if (sig.is_slhdsa()) {
+        std::array<unsigned char, 32> hash{};
+        if (!compute_sha256_digest(as_bytes(content), std::span<unsigned char, 32>{hash})) return false;
+        std::vector<unsigned char> signed_data(hash.begin(), hash.end());
+        signed_data.insert(signed_data.end(), sig.trusted_comment.begin(), sig.trusted_comment.end());
+        return verify_slhdsa(signed_data, sig.sig, pubkey);
     }
 
-    std::vector<unsigned char> signed_comment;
-    signed_comment.reserve(sig.sig.size() + sig.trusted_comment.size());
-    signed_comment.insert(signed_comment.end(), sig.sig.begin(), sig.sig.end());
-    signed_comment.insert(signed_comment.end(),
-                          sig.trusted_comment.begin(),
-                          sig.trusted_comment.end());
+    if (sig.sig.size() != kEd25519SigSize) return false;
+    const std::span<const unsigned char, 64> signature{sig.sig.data(), kEd25519SigSize};
+
+    if (sig.alg == MinisignAlg::Ed25519) {
+        if (!verify_ed25519(as_bytes(content), signature, pubkey)) return false;
+    } else {
+        std::array<unsigned char, 64> hash{};
+        if (!compute_blake2b512(as_bytes(content), std::span<unsigned char, 64>{hash})) return false;
+        if (!verify_ed25519(std::span<const unsigned char>{hash}, signature, pubkey)) return false;
+    }
+
+    std::vector<unsigned char> signed_comment(sig.sig.begin(), sig.sig.end());
+    signed_comment.insert(signed_comment.end(), sig.trusted_comment.begin(), sig.trusted_comment.end());
 
     return verify_ed25519(std::span<const unsigned char>{signed_comment},
                           std::span<const unsigned char, 64>{sig.global_sig},
-                          std::span<const unsigned char, 32>{key.pubkey});
+                          pubkey);
 }
 
 std::vector<MinisignPublicKey> load_trusted_minisign_keys() {
@@ -1191,9 +1244,10 @@ std::vector<MinisignPublicKey> load_trusted_minisign_keys() {
 
 [[maybe_unused]]
 std::expected<std::string, std::string>
-verify_repo_metadata_signature(const std::string& metadata, const std::string& sig_content) {
+verify_repo_metadata_signature(const std::string& metadata, const std::string& sig_content,
+                               bool require_slhdsa = false) {
     MinisignSignature sig;
-    if (!parse_minisign_sig_file(sig_content, sig)) {
+    if (!parse_minisign_sig_file(sig_content, sig) || (require_slhdsa && !sig.is_slhdsa())) {
         return std::unexpected(std::string{lang::translate("minisign signature is malformed")});
     }
     std::vector<MinisignPublicKey> keys = load_trusted_minisign_keys();
@@ -1203,7 +1257,7 @@ verify_repo_metadata_signature(const std::string& metadata, const std::string& s
     }
     bool key_seen = false;
     for (const auto& key : keys) {
-        if (key.key_id != sig.key_id) continue;
+        if (key.key_id != sig.key_id || key.slhdsa != sig.is_slhdsa()) continue;
         key_seen = true;
         if (verify_minisign_signature(metadata, sig, key)) {
             return sig.trusted_comment;
@@ -1215,6 +1269,50 @@ verify_repo_metadata_signature(const std::string& metadata, const std::string& s
             hex_encode(std::span<const unsigned char>{sig.key_id})));
     }
     return std::unexpected(std::string{lang::translate("signature verification failed for matched trusted key")});
+}
+
+constexpr std::string_view kMinisigSuffix = ".minisig";
+constexpr std::string_view kMinisig2Suffix = ".minisig2";
+constexpr std::array<std::string_view, 2> kMinisignSuffixes = {kMinisigSuffix, kMinisig2Suffix};
+
+struct VerifiedSignatureFile {
+    std::string_view suffix;
+    std::string content;
+    std::string trusted_comment;
+};
+
+struct SignatureFailure {
+    bool found = false;
+    std::string reason;
+};
+
+template <typename Loader>
+std::expected<VerifiedSignatureFile, SignatureFailure>
+verify_signature_files(const std::string& data, Loader&& load) {
+    SignatureFailure failure;
+    auto attempt = [&](std::string_view suffix, const std::string& content,
+                       bool require_slhdsa) -> std::optional<VerifiedSignatureFile> {
+        if (content.empty()) return std::nullopt;
+        auto verified = verify_repo_metadata_signature(data, content, require_slhdsa);
+        if (verified) return VerifiedSignatureFile{suffix, content, std::move(*verified)};
+        if (failure.found) failure.reason += "; ";
+        failure.found = true;
+        failure.reason += std::string{suffix} + ": " + verified.error();
+        return std::nullopt;
+    };
+
+    const std::string primary = load(kMinisigSuffix);
+    MinisignSignature parsed;
+    const bool primary_is_slhdsa = parse_minisign_sig_file(primary, parsed) && parsed.is_slhdsa();
+
+    if (primary_is_slhdsa) {
+        if (auto result = attempt(kMinisigSuffix, primary, true)) return std::move(*result);
+    }
+    if (auto result = attempt(kMinisig2Suffix, load(kMinisig2Suffix), true)) return std::move(*result);
+    if (!primary_is_slhdsa) {
+        if (auto result = attempt(kMinisigSuffix, primary, false)) return std::move(*result);
+    }
+    return std::unexpected(std::move(failure));
 }
 
 std::string calculate_sha256(const std::string& file_path) {
@@ -2678,6 +2776,26 @@ public:
         if (pct > percent_) percent_ = pct;
     }
 
+    // A package inside the sandbox wants to ask something on the host.
+    void set_pending(bool pending) {
+        std::lock_guard<std::mutex> lock(mtx_);
+        pending_ = pending;
+    }
+
+    // Stop the animation and clear the line while a question is on screen.
+    void begin_prompt() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        prompting_ = true;
+        if (tty_) {
+            std::cout << "\r\033[K" << std::flush;
+        }
+    }
+
+    void end_prompt() {
+        std::lock_guard<std::mutex> lock(mtx_);
+        prompting_ = false;
+    }
+
     void finish(bool ok) {
         bool expected = false;
         if (!finished_.compare_exchange_strong(expected, true)) return;
@@ -2714,10 +2832,16 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mtx_);
                 if (finished_.load()) break;
-                std::string line = tformat("\r{}{}{} {}", kFrameColor, current_frame_glyph(), kReset, label_);
-                if (percent_ > 0) line += tformat(" {}{}%{}", kPctColor, percent_, kReset);
-                std::cout << line << std::flush;
-                ++frame_;
+                if (!prompting_) {
+                    std::string line = tformat("\r{}{}{} {}", kFrameColor, current_frame_glyph(), kReset, label_);
+                    if (pending_) {
+                        line += tformat(" {}{}{}{}", kPctColor, dots_, lang::translate("PENDING"), kReset);
+                    } else if (percent_ > 0) {
+                        line += tformat(" {}{}%{}", kPctColor, percent_, kReset);
+                    }
+                    std::cout << line << std::flush;
+                    ++frame_;
+                }
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(80));
         }
@@ -2741,11 +2865,300 @@ private:
     bool tty_ = false;
     bool utf8_ = false;
     int percent_ = 0;
+    bool pending_ = false;
+    bool prompting_ = false;
     std::size_t frame_ = 0;
     std::atomic<bool> finished_{false};
     std::mutex mtx_;
     std::jthread thread_;
 };
+
+// ---------------------------------------------------------------------------
+// Debconf passthrough agent (Weld 6.5.0).
+//
+// The transaction child runs dpkg with DEBIAN_FRONTEND=passthrough and
+// DEBCONF_READFD/DEBCONF_WRITEFD bound to fd 4, a socketpair back to Weld.
+// Debconf's FrontEnd::Passthrough relays its protocol (CAPB, TITLE, DATA,
+// SETTITLE, SET, SUBST, INPUT, GO, GET, PROGRESS) over that socketpair; Weld
+// acts as the UI agent: it shows each question on the host terminal, marks
+// the spinner as PENDING while an answer is missing, and relays the answer
+// back so the maintainer script continues. Answers live in
+// /etc/weld/cache/debconf-answers so a question asked once does not need to
+// be asked again.
+// ---------------------------------------------------------------------------
+
+struct DebconfQuestion {
+    std::string type;
+    std::string description;
+    std::string extended_description;
+    std::string choices;
+    std::string value;
+};
+
+struct DebconfAnswerCache {
+    std::map<std::string, std::string> entries;
+
+    fs::path file_path() const {
+        return fs::path(std::string{kWeldCacheDir}) / "debconf-answers";
+    }
+
+    void load() {
+        std::ifstream in(file_path());
+        if (!in) return;
+        std::string line;
+        while (std::getline(in, line)) {
+            const auto tab = line.find('\t');
+            if (tab == std::string::npos || tab == 0) continue;
+            entries[line.substr(0, tab)] = line.substr(tab + 1);
+        }
+    }
+
+    void save() {
+        std::error_code ec;
+        fs::create_directories(std::string{kWeldCacheDir}, ec);
+        if (ec) return;
+        std::ofstream out(file_path(), std::ios::trunc);
+        if (!out) return;
+        for (const auto& entry : entries) {
+            if (entry.second.find('\n') != std::string::npos) continue;
+            out << entry.first << '\t' << entry.second << '\n';
+        }
+    }
+};
+
+std::string debconf_unescape(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\\' && i + 1 < text.size() && text[i + 1] == 'n') {
+            out.push_back('\n');
+            ++i;
+        } else {
+            out.push_back(text[i]);
+        }
+    }
+    return out;
+}
+
+bool is_debconf_yes(std::string_view low) {
+    return low == "y" || low == "yes" || low == "true" || low == "1"
+        || low == "s" || low == "si" || low == "sim" || low == "oui"
+        || low == "ja" || low == "hai" || low == "да" || low == "हाँ" || low == "हो";
+}
+
+bool is_debconf_no(std::string_view low) {
+    return low == "n" || low == "no" || low == "false" || low == "0"
+        || low == "nao" || low == "não" || low == "non" || low == "nein"
+        || low == "nie" || low == "ne" || low == "nej" || low == "нет"
+        || low == "नहीं" || low == "नाइ" || low == "いいえ";
+}
+
+struct WeldDebconfAgent {
+    int fd = -1;
+    bool assume_yes = false;
+    bool broken = false;
+    std::string current_package;
+    CompactSpinner* spinner = nullptr;
+
+    std::vector<std::string> pending_inputs;
+    std::map<std::string, DebconfQuestion> questions;
+    std::map<std::string, std::string> answers;
+    DebconfAnswerCache cache;
+
+    static std::string join_tail(const std::vector<std::string>& tok, std::size_t index) {
+        std::string out;
+        for (std::size_t i = index; i < tok.size(); ++i) {
+            if (i > index) out.push_back(' ');
+            out += tok[i];
+        }
+        return out;
+    }
+
+    bool send_line(const std::string& line) {
+        if (broken || fd < 0) return false;
+        std::string out = line;
+        out.push_back('\n');
+        std::size_t off = 0;
+        while (off < out.size()) {
+            const ssize_t n = ::write(fd, out.data() + off, out.size() - off);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                broken = true;
+                return false;
+            }
+            off += static_cast<std::size_t>(n);
+        }
+        return true;
+    }
+
+    void reply(const std::string& value) {
+        send_line(value.empty() ? std::string{"0"} : "0 " + value);
+    }
+
+    void print_indented(const std::string& text) {
+        std::istringstream in(text);
+        std::string line;
+        while (std::getline(in, line)) tprint("  {}\n", line);
+    }
+
+    std::string prompt_question(const DebconfQuestion& q) {
+        if (q.type == "boolean") {
+            const bool default_true = q.value.empty() || q.value == "true";
+            if (default_true) tprint("  [Y/n] ");
+            else tprint("  [y/N] ");
+            std::cout.flush();
+            std::string line;
+            if (!std::getline(std::cin, line)) return default_true ? "true" : "false";
+            const std::string low = to_lower_copy(trim(line));
+            if (low.empty()) return default_true ? "true" : "false";
+            if (is_debconf_yes(low)) return "true";
+            if (is_debconf_no(low)) return "false";
+            return default_true ? "true" : "false";
+        }
+        if (q.type == "select" && !q.choices.empty()) {
+            tprint("  {}\n", q.choices);
+        }
+        tprint("  Answer: ");
+        std::cout.flush();
+        std::string line;
+        if (!std::getline(std::cin, line)) return q.value;
+        const std::string answer = trim(line);
+        if (answer.empty()) return q.value;
+        return answer;
+    }
+
+    void handle_go() {
+        constexpr std::string_view kYellow = "\033[1;33m";
+        constexpr std::string_view kDim = "\033[2m";
+        constexpr std::string_view kReset = "\033[0m";
+        if (pending_inputs.empty()) {
+            send_line("0");
+            return;
+        }
+        if (spinner) spinner->begin_prompt();
+        tprint("\n");
+        tprint("{}The following package asked:{}\n", kYellow, kReset);
+        for (const std::string& tag : pending_inputs) {
+            const DebconfQuestion& q = questions[tag];
+            if (!current_package.empty()) {
+                tprint("  {}{}{}\n", kDim, current_package, kReset);
+                current_package.clear();
+            }
+            const std::string desc = q.description.empty() ? tag : q.description;
+            print_indented(desc);
+            if (!q.extended_description.empty() && q.extended_description != q.description) {
+                print_indented(q.extended_description);
+            }
+            std::string answer;
+            const auto cached = (q.type == "password")
+                ? cache.entries.end()
+                : cache.entries.find(tag);
+            if (cached != cache.entries.end() && !cached->second.empty()) {
+                answer = cached->second;
+                tprint("{}  host answer: {}{}\n", kYellow, answer, kReset);
+            } else if (assume_yes) {
+                answer = q.value;
+                if (answer.empty() && q.type == "boolean") answer = "true";
+                tprint("  {}\n", answer);
+            } else {
+                answer = prompt_question(q);
+            }
+            answers[tag] = answer;
+            if (q.type != "password" && !answer.empty()) cache.entries[tag] = answer;
+        }
+        cache.save();
+        pending_inputs.clear();
+        // Answered: the spinner leaves the PENDING state and goes back to
+        // percent/OK while the transaction keeps running.
+        if (spinner) spinner->set_pending(false);
+        if (spinner) spinner->end_prompt();
+        send_line("0");
+    }
+
+    void handle_line(const std::string& raw) {
+        const std::string line = trim(raw);
+        if (line.empty()) return;
+        if (line.rfind("pmstatus:", 0) == 0 || line.rfind("dlstatus:", 0) == 0) return;
+        std::vector<std::string> tok;
+        {
+            std::istringstream in(line);
+            std::string word;
+            while (in >> word) tok.push_back(std::move(word));
+        }
+        if (tok.empty()) return;
+        const std::string& cmd = tok[0];
+        if (cmd == "CAPB" || cmd == "TITLE" || cmd == "SETTITLE" || cmd == "SUBST") {
+            reply("");
+        } else if (cmd == "DATA") {
+            if (tok.size() >= 4) {
+                DebconfQuestion& q = questions[tok[1]];
+                const std::string value = debconf_unescape(join_tail(tok, 3));
+                if (tok[2] == "type") q.type = value;
+                else if (tok[2] == "description") q.description = value;
+                else if (tok[2] == "extended_description") q.extended_description = value;
+                else if (tok[2] == "choices") q.choices = value;
+            }
+            reply("");
+        } else if (cmd == "SET") {
+            if (tok.size() >= 3) questions[tok[1]].value = join_tail(tok, 2);
+            reply("");
+        } else if (cmd == "INPUT") {
+            if (tok.size() >= 3) {
+                if (spinner) spinner->set_pending(true);
+                pending_inputs.push_back(tok[2]);
+            }
+            reply("true");
+        } else if (cmd == "GO") {
+            handle_go();
+        } else if (cmd == "GET") {
+            std::string value;
+            if (tok.size() >= 2) {
+                const auto it = answers.find(tok[1]);
+                if (it != answers.end()) value = it->second;
+                else value = questions[tok[1]].value;
+            }
+            reply(value);
+        } else {
+            reply("");
+        }
+    }
+
+    void run() {
+        if (fd < 0) return;
+        cache.load();
+        std::string buffer;
+        std::array<char, 4096> buf{};
+        for (;;) {
+            const ssize_t n = ::read(fd, buf.data(), buf.size());
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                break;
+            }
+            if (n == 0) break;
+            buffer.append(buf.data(), static_cast<std::size_t>(n));
+            std::size_t nl = buffer.find('\n');
+            while (nl != std::string::npos) {
+                const std::string line = buffer.substr(0, nl);
+                buffer.erase(0, nl + 1);
+                handle_line(line);
+                if (broken) return;
+                nl = buffer.find('\n');
+            }
+        }
+    }
+};
+
+// Seeds the debconf priority override database shown to every transaction.
+// Written fresh each run so "seen" flags from earlier runs never suppress a
+// question; recurring answers come back through the agent's host cache.
+void ensure_debconf_priority_override() {
+    std::error_code ec;
+    fs::create_directories(std::string{kWeldCacheDir}, ec);
+    if (ec) return;
+    std::ofstream out(fs::path(std::string{kWeldCacheDir}) / "debconf-priority.dat", std::ios::trunc);
+    if (!out) return;
+    out << "Name: debconf/priority\nValue: low\n";
+}
 
 class WeldAcquireStatus final : public pkgAcquireStatus {
     int fd_;
@@ -3570,7 +3983,6 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
                                      [source, &display, &completed, &fetched_bytes, total]() -> bool {
             const std::string meta_url = source.base_url + "/releases/" + source.release
                 + "/" + std::string{kWeldIndexFileName};
-            const std::string sig_url = meta_url + ".minisig";
             const std::string repo_desc = source.base_url + " " + source.release;
 
             auto report_progress = [&display, &completed, total] {
@@ -3589,40 +4001,39 @@ bool sync_weld_metadata(SyncTotals* totals = nullptr) {
                 return false;
             }
 
-            std::string signature = curl_fetch_string(sig_url);
-            if (signature.empty()) {
+            auto verified = verify_signature_files(metadata, [&meta_url](std::string_view suffix) {
+                return curl_fetch_string(meta_url + std::string{suffix});
+            });
+            if (!verified) {
                 display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Err,
                                     metadata.size());
                 display.print_message(render_error_line(
                     "The repository (" + source.base_url
                     + ") could not have its minisign signature verified. Skipping."));
+                if (verified.error().found) {
+                    display.print_message(render_error_line(verified.error().reason));
+                }
                 report_progress();
                 return false;
             }
-
-            auto verified = verify_repo_metadata_signature(metadata, signature);
-            if (!verified) {
-                display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Err,
-                                    metadata.size() + signature.size());
-                display.print_message(render_error_line(
-                    "The repository (" + source.base_url
-                    + ") could not have its minisign signature verified. Skipping."));
-                report_progress();
-                return false;
-            }
+            const std::string& signature = verified->content;
 
             std::string safe_release = sanitize_filename(source.release);
             std::string release_dir = g_weld_etc_dir + "/" + safe_release;
+            const std::string index_path = release_dir + "/" + std::string{kWeldIndexFileName};
             if (exec_argv_devnull_out({"mkdir", "-p", release_dir}) != 0
-                || !write_text_file(release_dir + "/" + std::string{kWeldIndexFileName}, metadata)
-                || !write_text_file(release_dir + "/" + std::string{kWeldIndexFileName} + ".minisig",
-                                    signature)) {
+                || !write_text_file(index_path, metadata)
+                || !write_text_file(index_path + std::string{verified->suffix}, signature)) {
                 display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Err,
                                     metadata.size() + signature.size());
                 display.print_message(render_error_line(
                     "Failed to store repository metadata for " + source.base_url + "."));
                 report_progress();
                 return false;
+            }
+
+            for (std::string_view suffix : kMinisignSuffixes) {
+                if (suffix != verified->suffix) unlink((index_path + std::string{suffix}).c_str());
             }
 
             display.finish_item(&source, repo_desc, FetchLineDisplay::ItemOutcome::Done,
@@ -3865,25 +4276,26 @@ std::vector<WeldRepoMetadata> load_cached_weld_metadata() {
         std::string content;
         if (!read_text_file(path, content)) continue;
 
-        std::string sig_path = g_weld_etc_dir + "/" + sanitize_filename(source.release) + "/" + std::string{kWeldIndexFileName} + ".minisig";
-        std::string sig_content;
-        if (!read_text_file(sig_path, sig_content)) {
-            log_error(tformat("repository {} is missing its minisign signature file. refusing to load.",
-                                  source.base_url));
-            continue;
-        }
-
-        auto verified = verify_repo_metadata_signature(content, sig_content);
+        auto verified = verify_signature_files(content, [&path](std::string_view suffix) {
+            std::string sig_content;
+            if (!read_text_file(path + std::string{suffix}, sig_content)) return std::string{};
+            return sig_content;
+        });
         if (!verified) {
-            log_error(tformat("cached signature for {} is invalid: {}. refusing to load.",
-                                  source.base_url, verified.error()));
+            if (!verified.error().found) {
+                log_error(tformat("repository {} is missing its minisign signature file. refusing to load.",
+                                      source.base_url));
+            } else {
+                log_error(tformat("cached signature for {} is invalid: {}. refusing to load.",
+                                      source.base_url, verified.error().reason));
+            }
             continue;
         }
 
         WeldRepoMetadata metadata;
         metadata.base_url = source.base_url;
         metadata.release = source.release;
-        metadata.trusted_comment = std::move(verified.value());
+        metadata.trusted_comment = std::move(verified->trusted_comment);
         std::string parse_err;
         if (!parse_weld_repo_metadata_wrpl(content, metadata, parse_err)) {
             log_error(tformat("metadata for {} is malformed: {}. refusing to load.",
@@ -4425,23 +4837,24 @@ std::expected<std::string, std::string> read_arvor_version_from_os_release() {
 void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
 #ifdef nflinux
     const std::string ztslo_url = tformat("{}/update.ztslo", kArvorUpdatesBaseUrl);
-    const std::string ztslo_sig_url = tformat("{}.minisig", ztslo_url);
 
     std::string ztslo = curl_fetch_string(ztslo_url);
     if (ztslo.empty()) {
         log_error(tformat("failed to download the release update file {}", ztslo_url));
         return;
     }
-    std::string ztslo_sig = curl_fetch_string(ztslo_sig_url);
-    if (ztslo_sig.empty()) {
-        log_error(tformat("{} is missing its minisign signature ({}).", ztslo_url, ztslo_sig_url));
-        log_error("minisign verification is mandatory; refusing to continue.");
-        return;
-    }
-    auto verified = verify_repo_metadata_signature(ztslo, ztslo_sig);
+    auto verified = verify_signature_files(ztslo, [&ztslo_url](std::string_view suffix) {
+        return curl_fetch_string(ztslo_url + std::string{suffix});
+    });
     if (!verified) {
-        log_error(tformat("refusing to upgrade: update.ztslo signature could not be verified: {}",
-                              verified.error()));
+        if (!verified.error().found) {
+            log_error(tformat("{} is missing its minisign signature ({}).", ztslo_url,
+                                  ztslo_url + ".minisig / .minisig2"));
+            log_error("minisign verification is mandatory; refusing to continue.");
+        } else {
+            log_error(tformat("refusing to upgrade: update.ztslo signature could not be verified: {}",
+                                  verified.error().reason));
+        }
         return;
     }
 
@@ -4606,8 +5019,8 @@ void print_wrapped_package_list(const std::vector<PlannedPackageChange>& items, 
     int column = 0;
     for (const auto& item : items) {
         std::string token = item.name;
+        if (!item.arch.empty()) token += ":" + item.arch;
         if (!item.version.empty()) token += " (" + item.version + ")";
-        if (!item.arch.empty()) token += " (" + item.arch + ")";
         if (column > 0 && column + 2 + static_cast<int>(token.size()) > width) {
             tprint("\n");
             column = 0;
@@ -4812,6 +5225,7 @@ bool confirm_transaction_plan(const std::string& action,
 
 void perform_transaction_argv(const std::string& action, const std::vector<std::string>& targets, bool apply_host) {
     if (!check_system_memory(kWeldMinMemMb)) return;
+    ensure_debconf_priority_override();
 
     std::vector<PlannedPackageChange> plan_installs;
     std::vector<PlannedPackageChange> plan_removals;
@@ -4843,6 +5257,13 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         bool have_err = (pipe2(err_pipe, O_CLOEXEC) == 0);
         FdGuard err_read{have_err ? err_pipe[0] : -1};
         FdGuard err_write{have_err ? err_pipe[1] : -1};
+
+        // Debconf passthrough channel: the maintainer scripts' frontend talks
+        // the debconf protocol back to us over this socketpair (fd 4).
+        int dc_sv[2] = {-1, -1};
+        const bool have_dc = (socketpair(AF_UNIX, SOCK_STREAM, 0, dc_sv) == 0);
+        FdGuard dc_parent{have_dc ? dc_sv[0] : -1};
+        FdGuard dc_child{have_dc ? dc_sv[1] : -1};
 
         std::cout.flush();
         std::cerr.flush();
@@ -4948,10 +5369,26 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
                 status_fd = 3;
             }
 
-            close_fds_above(4);
+            if (have_dc) {
+                close(dc_sv[0]);
+                if (dc_sv[1] != 4) {
+                    dup2(dc_sv[1], 4);
+                    close(dc_sv[1]);
+                }
+            }
+
+            close_fds_above(5);
 
             sanitize_child_environment();
-            setenv("DEBIAN_FRONTEND", "noninteractive", 1);
+            if (have_dc) {
+                setenv("DEBIAN_FRONTEND", "passthrough", 1);
+                setenv("DEBCONF_READFD", "4", 1);
+                setenv("DEBCONF_WRITEFD", "4", 1);
+                const std::string dc_override = std::string(kWeldCacheDir) + "/debconf-priority.dat";
+                if (fs::exists(dc_override)) setenv("DEBCONF_DB_OVERRIDE", tformat("File{{{}}}", dc_override).c_str(), 1);
+            } else {
+                setenv("DEBIAN_FRONTEND", "noninteractive", 1);
+            }
             bool ok = run_libapt_transaction(action, targets, status_fd, true);
             std::cout.flush();
             std::cerr.flush();
@@ -4960,8 +5397,15 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         } else if (pid > 0) {
             apt_write.reset();
             err_write.reset();
+            dc_child.reset();
 
             CompactSpinner sandbox_spin(std::string{lang::translate("Testing in a separate environment")}, " ... ", true);
+
+            WeldDebconfAgent debconf_agent;
+            debconf_agent.assume_yes = g_assume_yes;
+            debconf_agent.spinner = &sandbox_spin;
+            if (have_dc) debconf_agent.fd = dc_parent.release();
+            std::jthread debconf_thread([&debconf_agent] { debconf_agent.run(); });
 
             std::atomic<int> apt_percent(-1);
             std::string child_stderr_output;
@@ -4981,7 +5425,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
                 close(rfd);
             });
 
-            std::jthread reader_thread([&apt_percent, &sandbox_spin, rfd = apt_read.release()] {
+            std::jthread reader_thread([&apt_percent, &sandbox_spin, &debconf_agent, rfd = apt_read.release()] {
                 if (rfd < 0) return;
                 FilePtr f{fdopen(rfd, "r")};
                 if (!f) {
@@ -4995,6 +5439,13 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
                     bool is_pm = (s.size() > 9 && s.substr(0, 9) == "pmstatus:");
                     bool is_dl = (!is_pm && s.size() > 9 && s.substr(0, 9) == "dlstatus:");
                     if (!is_pm && !is_dl) continue;
+                    if (is_pm) {
+                        const auto pkg_c1 = s.find(':');
+                        const auto pkg_c2 = s.find(':', pkg_c1 + 1);
+                        if (pkg_c1 != std::string::npos && pkg_c2 != std::string::npos) {
+                            debconf_agent.current_package = s.substr(pkg_c1 + 1, pkg_c2 - pkg_c1 - 1);
+                        }
+                    }
                     auto c1 = s.find(':');
                     if (c1 == std::string::npos) continue;
                     auto c2 = s.find(':', c1 + 1);
@@ -5019,6 +5470,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
 
             reader_thread.join();
             stderr_reader.join();
+            debconf_thread.join();
 
             if (waited && WIFEXITED(status) && WEXITSTATUS(status) == 0 && g_on_reboot) {
                 if (!manage_sandbox("merge")) {
@@ -5095,6 +5547,12 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
     FdGuard host_err_read{have_host_err ? host_err[0] : -1};
     FdGuard host_err_write{have_host_err ? host_err[1] : -1};
 
+    // Debconf passthrough channel, same as the sandbox path.
+    int host_dc[2] = {-1, -1};
+    const bool have_dc = (socketpair(AF_UNIX, SOCK_STREAM, 0, host_dc) == 0);
+    FdGuard host_dc_parent{have_dc ? host_dc[0] : -1};
+    FdGuard host_dc_child{have_dc ? host_dc[1] : -1};
+
     release_system_locks();
 
     pid_t host_pid = fork();
@@ -5131,9 +5589,25 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             status_fd = 3;
         }
 
-        close_fds_above(4);
+        if (have_dc) {
+            close(host_dc[0]);
+            if (host_dc[1] != 4) {
+                dup2(host_dc[1], 4);
+                close(host_dc[1]);
+            }
+        }
+
+        close_fds_above(5);
         sanitize_child_environment();
-        setenv("DEBIAN_FRONTEND", "noninteractive", 1);
+        if (have_dc) {
+            setenv("DEBIAN_FRONTEND", "passthrough", 1);
+            setenv("DEBCONF_READFD", "4", 1);
+            setenv("DEBCONF_WRITEFD", "4", 1);
+            const std::string dc_override = std::string(kWeldCacheDir) + "/debconf-priority.dat";
+            if (fs::exists(dc_override)) setenv("DEBCONF_DB_OVERRIDE", tformat("File{{{}}}", dc_override).c_str(), 1);
+        } else {
+            setenv("DEBIAN_FRONTEND", "noninteractive", 1);
+        }
         bool ok = run_libapt_transaction(action, targets, status_fd, true);
         std::cout.flush();
         std::cerr.flush();
@@ -5146,6 +5620,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
     if (host_pid > 0) {
         host_write.reset();
         host_err_write.reset();
+        host_dc_child.reset();
         std::string host_verb = std::string{lang::translate("Installing")};
         if (action == "remove") {
             host_verb = std::string{lang::translate("Removing")};
@@ -5158,6 +5633,12 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         }
         apply_spin = std::make_unique<CompactSpinner>(tformat("{} in the Host Environment", host_verb),
                                                        " .... ", true);
+
+        WeldDebconfAgent host_debconf_agent;
+        host_debconf_agent.assume_yes = g_assume_yes;
+        host_debconf_agent.spinner = apply_spin.get();
+        if (have_dc) host_debconf_agent.fd = host_dc_parent.release();
+        std::jthread host_debconf_thread([&host_debconf_agent] { host_debconf_agent.run(); });
 
         std::atomic<int> host_percent(-1);
         std::string host_stderr_output;
@@ -5177,7 +5658,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             close(rfd);
         });
 
-        std::jthread host_reader([&host_percent, &apply_spin, rfd = host_read.release()] {
+        std::jthread host_reader([&host_percent, &apply_spin, &host_debconf_agent, rfd = host_read.release()] {
             if (rfd < 0) return;
             FilePtr f{fdopen(rfd, "r")};
             if (!f) {
@@ -5191,6 +5672,13 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
                 bool is_pm = (s.size() > 9 && s.substr(0, 9) == "pmstatus:");
                 bool is_dl = (!is_pm && s.size() > 9 && s.substr(0, 9) == "dlstatus:");
                 if (!is_pm && !is_dl) continue;
+                if (is_pm) {
+                    const auto pkg_c1 = s.find(':');
+                    const auto pkg_c2 = s.find(':', pkg_c1 + 1);
+                    if (pkg_c1 != std::string::npos && pkg_c2 != std::string::npos) {
+                        host_debconf_agent.current_package = s.substr(pkg_c1 + 1, pkg_c2 - pkg_c1 - 1);
+                    }
+                }
                 auto c1 = s.find(':');
                 if (c1 == std::string::npos) continue;
                 auto c2 = s.find(':', c1 + 1);
@@ -5213,6 +5701,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         wait_for_child(host_pid, host_status);
         host_reader.join();
         host_err_reader.join();
+        host_debconf_thread.join();
         host_ok = WIFEXITED(host_status) && WEXITSTATUS(host_status) == 0;
         if (!host_ok) {
             if (apply_spin) apply_spin->finish(false);
@@ -5549,6 +6038,11 @@ int show_package_info(const std::string& pkg_name) {
         tprint("Installed:    no\n");
     }
 
+    if (pkgCache* arch_cache = cache_file.GetPkgCache(); arch_cache != nullptr) {
+        pkgCache::PkgIterator info_pkg = arch_cache->FindPkg(pkg_name);
+        if (!info_pkg.end()) tprint("Architecture: {}\n", info_pkg.Arch());
+    }
+
     if (weld_cand.found) {
         tprint("Source:       {} ({})\n", weld_cand.base_url, weld_cand.release);
         tprint("Version:      {}\n", weld_cand.version);
@@ -5580,7 +6074,7 @@ int list_installed_packages() {
     int count = 0;
     for (pkgCache::PkgIterator pkg = cache->PkgBegin(); !pkg.end(); ++pkg) {
         if (pkg->CurrentVer != 0) {
-            tprint("{} ({})\n", pkg.Name(), pkg.CurrentVer().VerStr());
+            tprint("{}:{} ({})\n", pkg.Name(), pkg.Arch(), pkg.CurrentVer().VerStr());
             ++count;
         }
     }
