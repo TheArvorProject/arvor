@@ -717,7 +717,7 @@ void log_warning(std::string_view msg) {
 
 namespace {
 
-constexpr std::string_view kWeldVersion = "6.4.1";
+constexpr std::string_view kWeldVersion = "6.4.2";
 constexpr std::string_view kSnapLvName = "weld";
 constexpr std::string_view kTreeRoot = "/.gslsm/weld";
 constexpr std::string_view kGslsmBin = "/usr/bin/gslsm";
@@ -752,6 +752,7 @@ bool g_assume_yes = false;
 bool g_force_reinstall = false;
 bool g_simulate_mode = false;
 bool g_on_reboot = false;
+bool g_host_applied = false;
 
 std::atomic<bool> g_sandbox_active{false};
 std::atomic<int> g_dpkg_lock_fd{-1};
@@ -1942,6 +1943,11 @@ struct ConfigBackup {
         else unlink("/etc/apt/sources.list");
         if (!weld_sources_orig.empty()) write_text_file("/etc/weld/sources.list", weld_sources_orig);
         else unlink("/etc/weld/sources.list");
+    }
+
+    void commit() {
+        backed_up = false;
+        has_new = false;
     }
 
     void apply_new() {
@@ -4287,7 +4293,7 @@ bool parse_ztslo_update(const std::string& text, ZtsloUpdate& out, std::string& 
         else if (name == "DESCRIPTION") out.description = value;
         else if (name == "REPOSITORY_NUMBER") out.repository_number = value;
         else if (name == "WELD_REPOSITORY") out.weld_repository = value;
-        else if (name == "DEBIAN_REPOSITORY") out.debian_repository = value;
+        else if (name == "DEBIAN_REPOSITORY") out.debian_repository += value + "\n";
     }
 
     if (!started) {
@@ -4561,7 +4567,9 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
     }
 
     tprint("Performing the Arvor Linux release upgrade to {}...\n", upd.version);
+    g_host_applied = false;
     perform_transaction("dist-upgrade", std::vector<std::string>(), apply_host);
+    if (g_host_applied) g_config_backup.commit();
 #else
     (void)apply_host;
     (void)arv_version;
@@ -4811,6 +4819,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         case PlanOutcome::Failed:
             return;
         case PlanOutcome::NoChanges:
+            g_host_applied = true;
             tprint("No changes to apply. Your system is up to date.\n");
             return;
         case PlanOutcome::Proceed:
@@ -5042,6 +5051,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
 
             sandbox_spin.finish(true);
             if (g_on_reboot) {
+                g_host_applied = true;
                 const bool use_color = isatty(STDOUT_FILENO) == 1;
                 const char* note_prefix = use_color ? "\033[1mN:\033[0m " : "N: ";
                 tprint("{}The transaction was applied to the sandbox and will be merged "
@@ -5216,6 +5226,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
     check_system_locks(true);
 
     if (host_ok) {
+        g_host_applied = true;
         if (apply_spin) apply_spin->finish(true);
         create_snapshot("apt-post");
         print_successful_install();
