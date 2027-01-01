@@ -762,6 +762,7 @@ bool g_force_reinstall = false;
 bool g_simulate_mode = false;
 bool g_on_reboot = false;
 bool g_host_applied = false;
+bool g_reboot_merge_pending = false;
 
 std::atomic<bool> g_sandbox_active{false};
 std::atomic<int> g_dpkg_lock_fd{-1};
@@ -2103,8 +2104,8 @@ struct InstallDecision {
 
 enum class PrecheckResult { Proceed, NoChanges, Failed };
 
-void perform_install_transaction(const std::vector<std::string>& pkgs, bool apply_host, bool is_upgrade = false);
-void perform_transaction(const std::string& action, const std::vector<std::string>& pkgs, bool apply_host);
+bool perform_install_transaction(const std::vector<std::string>& pkgs, bool apply_host, bool is_upgrade = false);
+bool perform_transaction(const std::string& action, const std::vector<std::string>& pkgs, bool apply_host);
 bool run_libapt_transaction(const std::string& action, const std::vector<std::string>& targets,
                             int status_fd, bool quiet);
 PrecheckResult precheck_transaction(const std::string& action, const std::vector<std::string>& pkgs, bool quiet);
@@ -4948,7 +4949,16 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
             weld_upgrade_names.erase(last.begin(), weld_upgrade_names.end());
             if (!weld_upgrade_names.empty()) {
                 tprint("Upgrading applications from the Weld repository first...\n");
-                perform_install_transaction(weld_upgrade_names, apply_host, true);
+                if (!perform_install_transaction(weld_upgrade_names, apply_host, true)) {
+                    log_error("the Weld repository application upgrade did not complete; aborting the release upgrade.");
+                    g_config_backup.restore_orig();
+                    return;
+                }
+                if (g_reboot_merge_pending) {
+                    log_error("a sandbox merge is already scheduled for the next reboot; reboot the system and run the release upgrade again.");
+                    g_config_backup.restore_orig();
+                    return;
+                }
             } else {
                 tprint("Weld repository applications are already up to date.\n");
             }
@@ -4981,7 +4991,10 @@ void do_nflinux_upgrade(bool apply_host, const std::string& arv_version) {
 
     tprint("Performing the Arvor Linux release upgrade to {}...\n", upd.version);
     g_host_applied = false;
-    perform_transaction("dist-upgrade", std::vector<std::string>(), apply_host);
+    if (!perform_transaction("dist-upgrade", std::vector<std::string>(), apply_host)) {
+        log_error("the Arvor Linux release upgrade did not complete; aborting.");
+        return;
+    }
     if (g_host_applied) g_config_backup.commit();
 #else
     (void)apply_host;
@@ -5223,28 +5236,284 @@ bool confirm_transaction_plan(const std::string& action,
     return false;
 }
 
-void perform_transaction_argv(const std::string& action, const std::vector<std::string>& targets, bool apply_host) {
-    if (!check_system_memory(kWeldMinMemMb)) return;
+// ---------------------------------------------------------------------------
+// Weld 7: kernel boot artifact sync.
+// When a transaction generates kernel images (vmlinuz-*, initrd.img-*,
+// System.map-*, config-*), stage them to the host boot partition and refresh
+// the host bootloader, so the new kernel is bootable after the sandbox merge.
+// ---------------------------------------------------------------------------
+
+struct KernelBootFiles {
+    std::string vmlinuz;
+    std::string initrd;
+    std::string sysmap;
+    std::string config;
+};
+
+struct StagedBootFile {
+    std::string dst;
+    std::string backup;  // hidden pre-copy; empty when dst did not exist yet
+};
+
+using KernelBootMap = std::map<std::string, KernelBootFiles>;
+
+KernelBootMap scan_boot_dir(const std::string& boot_dir) {
+    KernelBootMap out;
+    std::error_code ec;
+    constexpr std::string_view kImagePrefix = "vmlinuz-";
+    for (fs::directory_iterator it{boot_dir, ec}, end; it != end; it.increment(ec)) {
+        if (ec) break;
+        const std::string fname = it->path().filename().string();
+        if (!fname.starts_with(kImagePrefix)) continue;
+        const std::string version = fname.substr(kImagePrefix.size());
+        if (version.empty()) continue;
+        if (!it->is_regular_file(ec) || ec) continue;
+        KernelBootFiles files;
+        files.vmlinuz = it->path().string();
+        const fs::path base = it->path().parent_path();
+        const auto probe = [&base, &version](std::string_view stem) -> std::string {
+            const fs::path p = base / (std::string(stem) + version);
+            std::error_code probe_ec;
+            if (fs::is_regular_file(p, probe_ec) && !probe_ec) return p.string();
+            return {};
+        };
+        files.initrd = probe("initrd.img-");
+        files.sysmap = probe("System.map-");
+        files.config = probe("config-");
+        out.emplace(version, std::move(files));
+    }
+    return out;
+}
+
+bool boot_file_matches(const fs::path& src, const fs::path& dst) {
+    std::error_code ec;
+    if (!fs::exists(dst, ec) || ec) return false;
+    const auto src_size = fs::file_size(src, ec);
+    if (ec) return false;
+    const auto dst_size = fs::file_size(dst, ec);
+    if (ec) return false;
+    if (src_size != dst_size) return false;
+    const auto src_time = fs::last_write_time(src, ec);
+    if (ec) return false;
+    const auto dst_time = fs::last_write_time(dst, ec);
+    if (ec) return false;
+    return src_time == dst_time;
+}
+
+bool stage_boot_file(const fs::path& src, const fs::path& dst,
+                     std::vector<StagedBootFile>& staged) {
+    std::error_code ec;
+    StagedBootFile record;
+    record.dst = dst.string();
+    if (fs::exists(dst, ec)) {
+        // Hidden backup name: ".weld-pre." never matches the vmlinuz-* /
+        // initrd.img-* globs that update-grub and friends scan /boot with.
+        const fs::path backup = dst.parent_path()
+            / (".weld-pre." + dst.filename().string());
+        ec.clear();
+        fs::copy_file(dst, backup, fs::copy_options::overwrite_existing, ec);
+        if (ec) {
+            log_warning(tformat("could not back up {} before staging the kernel boot files.", dst.string()));
+            return false;
+        }
+        record.backup = backup.string();
+    }
+    ec.clear();
+    fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        log_warning(tformat("could not stage {} to {}.", src.string(), dst.string()));
+        if (!record.backup.empty()) {
+            std::error_code rm_ec;
+            fs::remove(record.backup, rm_ec);
+        }
+        return false;
+    }
+    staged.push_back(std::move(record));
+    return true;
+}
+
+void undo_staged_boot_files(const std::vector<StagedBootFile>& staged) {
+    for (const auto& item : staged) {
+        std::error_code ec;
+        if (item.backup.empty()) {
+            fs::remove(item.dst, ec);
+        } else {
+            fs::rename(item.backup, item.dst, ec);
+        }
+    }
+}
+
+void cleanup_staged_boot_backups(const std::vector<StagedBootFile>& staged) {
+    for (const auto& item : staged) {
+        if (item.backup.empty()) continue;
+        std::error_code ec;
+        fs::remove(item.backup, ec);
+    }
+}
+
+void refresh_host_bootloaders(const std::vector<std::string>& versions) {
+    if (versions.empty()) return;
+    std::string joined;
+    for (const auto& v : versions) {
+        if (!joined.empty()) joined += ", ";
+        joined += v;
+    }
+    tprint("N: Refreshing the bootloader configuration for kernel(s): {}.\n", joined);
+    std::error_code ec;
+    if (fs::exists("/usr/sbin/update-grub", ec)) {
+        if (exec_argv_devnull_out_checked({"/usr/sbin/update-grub"}) != 0) {
+            log_warning("update-grub failed; the new kernel may not appear in the boot menu.");
+        }
+    } else if (fs::exists("/usr/sbin/grub-mkconfig", ec)
+               && fs::is_directory("/boot/grub", ec)) {
+        if (exec_argv_devnull_out_checked(
+                {"/usr/sbin/grub-mkconfig", "-o", "/boot/grub/grub.cfg"}) != 0) {
+            log_warning("grub-mkconfig failed; the new kernel may not appear in the boot menu.");
+        }
+    }
+    if (fs::exists("/usr/bin/bootctl", ec)) {
+        (void)exec_argv_devnull_out_checked({"/usr/bin/bootctl", "update"});
+        if (fs::exists("/usr/bin/kernel-install", ec)) {
+            if (exec_argv_devnull_out_checked({"/usr/bin/kernel-install", "add-all"}) != 0) {
+                log_warning("kernel-install add-all reported failures; boot entries may "
+                            "be incomplete until the next reboot completes the merge.");
+            }
+        }
+    }
+    std::error_code refind_ec;
+    if (fs::exists("/usr/bin/refind-mkdefault", refind_ec)) {
+        (void)exec_argv_devnull_out_checked({"/usr/bin/refind-mkdefault"});
+    } else if (fs::exists("/usr/sbin/refind-mkdefault", refind_ec)) {
+        (void)exec_argv_devnull_out_checked({"/usr/sbin/refind-mkdefault"});
+    }
+}
+
+void stage_sandbox_kernels_for_host(std::vector<StagedBootFile>& staged_files,
+                                    std::vector<std::string>& staged_versions) {
+    const KernelBootMap sandbox_kernels = scan_boot_dir(g_tree_root + "/boot");
+    if (sandbox_kernels.empty()) return;
+    const KernelBootMap host_kernels = scan_boot_dir("/boot");
+
+    const auto stage_one = [&](const std::string& version, KernelBootFiles files) {
+        tprint("N: Staging kernel {} boot files to the host boot partition.\n", version);
+        std::vector<StagedBootFile> local;
+        bool ok = stage_boot_file(files.vmlinuz, "/boot/vmlinuz-" + version, local);
+        if (ok && !files.initrd.empty()) {
+            ok = stage_boot_file(files.initrd, "/boot/initrd.img-" + version, local);
+        }
+        if (ok && !files.sysmap.empty()) {
+            ok = stage_boot_file(files.sysmap, "/boot/System.map-" + version, local);
+        }
+        if (ok && !files.config.empty()) {
+            ok = stage_boot_file(files.config, "/boot/config-" + version, local);
+        }
+        if (!ok) {
+            undo_staged_boot_files(local);
+            return;
+        }
+        for (auto& item : local) staged_files.push_back(std::move(item));
+        staged_versions.push_back(version);
+    };
+
+    for (const auto& [version, files] : sandbox_kernels) {
+        const auto host_it = host_kernels.find(version);
+        if (host_it != host_kernels.end()
+            && boot_file_matches(files.vmlinuz, host_it->second.vmlinuz)) {
+            continue;  // identical kernel image already present on the host
+        }
+        KernelBootFiles usable = files;
+        if (usable.initrd.empty()) {
+            // The sandbox initramfs is what the merge-reboot actually boots,
+            // so never stage a kernel without one. The new modules live inside
+            // the sandbox until the merge, so generate it there.
+            const std::string sandbox_modules = g_tree_root + "/lib/modules/" + version;
+            std::error_code mod_ec;
+            if (!fs::exists(sandbox_modules, mod_ec) || mod_ec) {
+                log_warning(tformat("kernel {} has no initramfs; it was not staged "
+                                    "to the host boot partition.", version));
+                continue;
+            }
+            tprint("N: Generating an initramfs for kernel {} inside the sandbox...\n", version);
+            bool generated = exec_argv_devnull_out_checked(
+                {"chroot", g_tree_root, "/usr/sbin/update-initramfs", "-c", "-k", version}) == 0;
+            if (!generated) {
+                generated = exec_argv_devnull_out_checked(
+                    {"chroot", g_tree_root, "/usr/bin/dracut", "--kver", version, "--force"}) == 0;
+            }
+            std::error_code probe_ec;
+            const fs::path fresh(g_tree_root + "/boot/initrd.img-" + version);
+            if (generated && fs::is_regular_file(fresh, probe_ec) && !probe_ec) {
+                usable.initrd = fresh.string();
+            } else {
+                log_warning(tformat("kernel {} has no initramfs; it was not staged "
+                                    "to the host boot partition.", version));
+                continue;
+            }
+        }
+        stage_one(version, usable);
+    }
+}
+
+void sync_host_boot_artifacts(const KernelBootMap& before) {
+    const KernelBootMap after = scan_boot_dir("/boot");
+    std::vector<std::string> touched;
+    for (const auto& [version, files] : after) {
+        const auto pre_it = before.find(version);
+        if (pre_it == before.end()
+            || !boot_file_matches(files.vmlinuz, pre_it->second.vmlinuz)) {
+            touched.push_back(version);
+        }
+    }
+    if (touched.empty()) return;
+    for (const auto& version : touched) {
+        const auto it = after.find(version);
+        if (it == after.end() || !it->second.initrd.empty()) continue;
+        // Host path: the modules already landed on the host, so the initramfs
+        // can be generated right here (dpkg hooks may have skipped it, e.g.
+        // when dracut replaces initramfs-tools).
+        std::error_code ec;
+        if (fs::exists("/lib/modules/" + version, ec) && !ec) {
+            tprint("N: Generating an initramfs for kernel {}...\n", version);
+            bool generated = exec_argv_devnull_out_checked(
+                {"/usr/sbin/update-initramfs", "-c", "-k", version}) == 0;
+            if (!generated) {
+                generated = exec_argv_devnull_out_checked(
+                    {"/usr/bin/dracut", "--kver", version, "--force"}) == 0;
+            }
+            if (!generated) {
+                log_warning(tformat("could not generate an initramfs for kernel {}.", version));
+            }
+        } else {
+            log_warning(tformat("kernel {} has no initramfs and no host modules; "
+                                "generate one after the next reboot.", version));
+        }
+    }
+    refresh_host_bootloaders(touched);
+}
+
+bool perform_transaction_argv(const std::string& action, const std::vector<std::string>& targets, bool apply_host) {
+    g_reboot_merge_pending = false;
+    if (!check_system_memory(kWeldMinMemMb)) return false;
     ensure_debconf_priority_override();
 
     std::vector<PlannedPackageChange> plan_installs;
     std::vector<PlannedPackageChange> plan_removals;
     switch (compute_transaction_plan(action, targets, plan_installs, plan_removals)) {
         case PlanOutcome::Failed:
-            return;
+            return false;
         case PlanOutcome::NoChanges:
             g_host_applied = true;
             tprint("No changes to apply. Your system is up to date.\n");
-            return;
+            return true;
         case PlanOutcome::Proceed:
             break;
     }
-    if (!confirm_transaction_plan(action, plan_installs, plan_removals)) return;
+    if (!confirm_transaction_plan(action, plan_installs, plan_removals)) return false;
 
     if (!apply_host) {
         if (!manage_sandbox("create")) {
             log_error("aborting transaction: sandbox could not be created.");
-            return;
+            return false;
         }
         mount_fs();
         bind_mount_local_deb_dirs(targets);
@@ -5473,12 +5742,19 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
             debconf_thread.join();
 
             if (waited && WIFEXITED(status) && WEXITSTATUS(status) == 0 && g_on_reboot) {
+                std::vector<StagedBootFile> staged_boot_files;
+                std::vector<std::string> staged_boot_versions;
+                stage_sandbox_kernels_for_host(staged_boot_files, staged_boot_versions);
                 if (!manage_sandbox("merge")) {
+                    undo_staged_boot_files(staged_boot_files);
                     sandbox_spin.finish(false);
                     g_config_backup.restore_orig();
                     tprint("\n\033[1;31mE:\033[0m Sandbox merge failed.\n");
-                    return;
+                    return false;
                 }
+                g_reboot_merge_pending = true;
+                cleanup_staged_boot_backups(staged_boot_files);
+                refresh_host_bootloaders(staged_boot_versions);
             } else {
                 manage_sandbox("delete");
             }
@@ -5487,7 +5763,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
                 sandbox_spin.finish(false);
                 g_config_backup.restore_orig();
                 tprint("\n\033[1;31mE:\033[0m Sandbox verification interrupted.\n");
-                return;
+                return false;
             }
             if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
                 sandbox_spin.finish(false);
@@ -5498,7 +5774,7 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
                     if (child_stderr_output.back() != '\n') tprint("\n");
                     tprint("------------------------------\n");
                 }
-                return;
+                return false;
             }
 
             sandbox_spin.finish(true);
@@ -5508,20 +5784,21 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
                 const char* note_prefix = use_color ? "\033[1mN:\033[0m " : "N: ";
                 tprint("{}The transaction was applied to the sandbox and will be merged "
                           "into the host on the next reboot.\n", note_prefix);
-                return;
+                return true;
             }
         } else {
             tprint("\033[1;31mE:\033[0m Unable to fork process for sandbox verification.\n");
-            return;
+            return false;
         }
     }
 
     if (report_dpkg_db_lock_busy()) {
         g_config_backup.restore_orig();
         tprint("Transaction aborted. Nothing was changed on the host.\n");
-        return;
+        return false;
     }
     g_config_backup.restore_orig();
+    const KernelBootMap host_boot_before = scan_boot_dir("/boot");
     bool snapshot_created = create_snapshot("apt-pre");
     g_config_backup.apply_new();
 
@@ -5718,33 +5995,35 @@ void perform_transaction_argv(const std::string& action, const std::vector<std::
         g_host_applied = true;
         if (apply_spin) apply_spin->finish(true);
         create_snapshot("apt-post");
+        sync_host_boot_artifacts(host_boot_before);
         print_successful_install();
     } else {
         tprint("\n\033[1;31mE:\033[0m Host transaction failed. Rolling back to previous snapshot...\n");
         g_config_backup.restore_orig();
         if (snapshot_created) do_rollback("apt-pre");
     }
+    return host_ok;
 }
 
-void perform_transaction(const std::string& action, const std::vector<std::string>& pkgs, bool apply_host) {
+bool perform_transaction(const std::string& action, const std::vector<std::string>& pkgs, bool apply_host) {
     const bool quiet_precheck = (action == "upgrade" || action == "dist-upgrade");
     PrecheckResult precheck = precheck_transaction(action, pkgs, quiet_precheck);
-    if (precheck == PrecheckResult::Failed) return;
+    if (precheck == PrecheckResult::Failed) return false;
     if (precheck == PrecheckResult::NoChanges
         && action != "upgrade" && action != "dist-upgrade") {
-        return;
+        return true;
     }
-    perform_transaction_argv(action, pkgs, apply_host);
+    return perform_transaction_argv(action, pkgs, apply_host);
 }
 
-void perform_install_transaction(const std::vector<std::string>& pkgs, bool apply_host, bool is_upgrade) {
+bool perform_install_transaction(const std::vector<std::string>& pkgs, bool apply_host, bool is_upgrade) {
     std::vector<InstallDecision> decisions;
-    if (!resolve_install_decisions(pkgs, decisions, false, is_upgrade)) return;
-    if (decisions.empty()) return;
+    if (!resolve_install_decisions(pkgs, decisions, false, is_upgrade)) return false;
+    if (decisions.empty()) return true;
     std::vector<std::string> args;
     args.reserve(decisions.size());
     for (const auto& decision : decisions) args.push_back(decision.apt_argument);
-    perform_transaction_argv("install", args, apply_host);
+    return perform_transaction_argv("install", args, apply_host);
 }
 
 void perform_global_upgrade(bool apply_host) {
@@ -5840,7 +6119,15 @@ void perform_global_upgrade(bool apply_host) {
 
     if (!weld_upgrade_args.empty()) {
         tprint("Upgrading Weld packages first...\n");
-        perform_transaction_argv("install", weld_upgrade_args, apply_host);
+        if (!perform_transaction_argv("install", weld_upgrade_args, apply_host)) {
+            log_error("the Weld repository package upgrade did not complete; aborting the upgrade.");
+            return;
+        }
+        if (g_reboot_merge_pending) {
+            log_error("a sandbox merge is already scheduled for the next reboot; "
+                      "reboot the system before upgrading.");
+            return;
+        }
     }
 
     tprint("Proceeding with standard apt upgrade...\n");
